@@ -9,7 +9,7 @@ import { environment } from 'src/environments/environment';
 import { ItemShopComponent } from './pages/item-shop/item-shop.component';
 import { ItemPreviewComponent } from './pages/item-shop/item-preview/item-preview.component';
 
-const socketIoConfig: SocketIoConfig = { url: environment.host, options: {} };
+const socketIoConfig: SocketIoConfig = { url: environment.host, options: { path: '/socket.io' } };
 @NgModule({
   declarations: [
     AppComponent,

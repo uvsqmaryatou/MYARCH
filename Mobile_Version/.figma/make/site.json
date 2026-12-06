@@ -1,0 +1,10 @@
+{
+  "description": "Application web fonctionnelle basée sur des maquettes, conçue pour offrir aux utilisateurs une expérience claire et interactive.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

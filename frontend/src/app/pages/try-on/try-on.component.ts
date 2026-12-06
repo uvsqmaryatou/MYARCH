@@ -1,11 +1,11 @@
 import { AfterViewInit, Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { FaceLandmarker, FilesetResolver, NormalizedLandmark, PoseLandmarker } from '@mediapipe/tasks-vision';
-import { Subscription } from 'rxjs';
-import { SavedLook } from '../../global/models/try-on/saved-look.model';
+import { forkJoin, Subscription } from 'rxjs';
+import { HttpClient } from '@angular/common/http';
+import { environment } from '../../../environments/environment';
 import { WardrobeItem } from '../../global/models/wardrobe-item.model';
-import { SavedLooksService } from '../../global/services/try-on/saved-looks.service';
-import { WardrobeService } from '../../global/services/wardrobe.service';
+import { SocketsService } from '../../global/services/sockets/sockets.service';
 
 interface Point {
   x: number;
@@ -31,8 +31,11 @@ interface MirrorItem {
   id: string;
   name: string;
   category: string;
+  slot?: string;
   color: string;
   image: string;
+  designer?: string;
+  price?: string;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -73,7 +76,7 @@ interface VoiceQuestion {
   onNo: () => void;
 }
 
-type OverlayKind = 'glasses' | 'top' | 'dress' | 'shoes' | 'bag' | 'accessory';
+type OverlayKind = 'glasses' | 'top' | 'outerwear' | 'bottom' | 'dress' | 'shoes' | 'bag' | 'accessory';
 
 const FACE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -101,9 +104,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   faceDetected = false;
   bodyDetected = false;
   saved = false;
+  private likedItemIds = new Set<string>();
   voiceSupported = false;
   voiceListening = false;
   voiceStatus = 'Voice control is off.';
+  mirrorConnected = false;
   voiceQuestion: string | null = null;
   lastVoiceCommand = '';
   statusMessage = 'Allow camera access to start your try-on.';
@@ -114,6 +119,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   videoHeight = 720;
 
   private mediaStream: MediaStream | null = null;
+  private cameraStopRequested = false;
   private faceLandmarker: FaceLandmarker | null = null;
   private poseLandmarker: PoseLandmarker | null = null;
   private animationFrame = 0;
@@ -122,24 +128,22 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private destroyed = false;
   private querySubscription?: Subscription;
   private speechRecognition: SpeechRecognitionLike | null = null;
+  private initialVoiceCommand = '';
   private pendingVoiceQuestion: VoiceQuestion | null = null;
   private archiveItems: WardrobeItem[] = [];
+  private savedLookKeys = new Set<string>();
   private suggestionItems: WardrobeItem[] = [];
   private suggestionIndex = -1;
-  private readonly onStorage = (event: StorageEvent): void => {
-    if (event.key === this.wardrobeService.storageKey) {
-      this.refreshArchiveItems();
-    }
-  };
 
   constructor(
     private route: ActivatedRoute,
     private zone: NgZone,
-    private savedLooksService: SavedLooksService,
-    private wardrobeService: WardrobeService
+    private http: HttpClient,
+    private sockets: SocketsService
   ) {}
 
   ngOnInit(): void {
+    this.migrateLegacyArchive();
     this.querySubscription = this.route.queryParamMap.subscribe(params => {
       this.itemName = params.get('name') ?? '';
       this.itemId = params.get('id') ?? '';
@@ -147,6 +151,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.itemColor = params.get('color') ?? '';
       this.itemImage = params.get('image') ?? '';
       this.autoStart = params.get('autostart') === '1';
+      this.initialVoiceCommand = params.get('voice') ?? '';
       this.selectedItems = this.itemName
         ? [{
             id: this.itemId,
@@ -163,19 +168,53 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.voiceStatus = 'Voice recognition is not supported in this browser. Try Chrome or Edge.';
     }
     this.refreshArchiveItems();
-    window.addEventListener('storage', this.onStorage);
+    this.sockets.subscribe('mirror:state', (state: any) => {
+      this.zone.run(() => { this.mirrorConnected = true; });
+      if (!state || state.source !== 'mobile' || !Array.isArray(state.selectedItems)) return;
+      this.zone.run(() => {
+        this.selectedItems = state.selectedItems;
+        this.statusMessage = 'Your look has been updated from your phone.';
+        const current = this.selectedItems[this.selectedItems.length - 1];
+        if (current) this.setCurrentItem(current);
+        else this.clearCurrentItem();
+        if (state.cameraRequested === false && !state.launch) {
+          this.stopCamera();
+          this.statusMessage = 'Mirror stopped from your phone.';
+          return;
+        }
+        if ((state.cameraRequested || state.launch) && !this.cameraActive && !this.cameraStarting) void this.startCamera();
+      });
+    });
+    this.sockets.subscribe('mirror:command', (command: any) => {
+      if (typeof command?.text === 'string') this.zone.run(() => this.handleVoiceCommand(command.text));
+      if (command?.action === 'launch') void this.zone.run(() => this.startCamera());
+    });
+    this.sockets.subscribe('archive:state', (state: any) => {
+      this.zone.run(() => {
+        this.savedLookKeys = new Set((state?.savedLooks || []).map((look: any) => look.key));
+        this.refreshArchiveItems();
+        this.refreshSavedState();
+      });
+    });
+    this.sockets.subscribe('disconnect', () => this.zone.run(() => { this.mirrorConnected = false; }));
+    this.sockets.subscribe('connect', () => this.zone.run(() => { this.mirrorConnected = true; }));
+    this.sockets.publish('mirror:join', {});
   }
 
   ngAfterViewInit(): void {
     if (this.autoStart) {
       void this.startCamera();
     }
+    if (this.initialVoiceCommand) {
+      const command = this.initialVoiceCommand;
+      this.initialVoiceCommand = '';
+      window.setTimeout(() => this.zone.run(() => this.handleVoiceCommand(command)), 0);
+    }
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
     this.querySubscription?.unsubscribe();
-    window.removeEventListener('storage', this.onStorage);
     if (this.voiceListening) {
       this.speechRecognition?.stop();
     }
@@ -187,13 +226,19 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   overlayKindForItem(item: MirrorItem): OverlayKind {
     const name = item.name.toLowerCase();
-    if (/glass|frame|sunglass|eyewear/.test(name)) {
+    if (item.slot === 'glasses' || /glass|frame|sunglass|eyewear/.test(name)) {
       return 'glasses';
     }
+    if (item.slot === 'lower' || /trouser|pants|jeans|skirt/.test(name)) return 'bottom';
+    if (item.slot === 'outerwear' || /coat|jacket|outerwear/.test(name)) return 'outerwear';
+    if (item.slot === 'dress' || /dress|gown/.test(name)) return 'dress';
+    if (item.slot === 'shoes') return 'shoes';
+    if (item.slot === 'bag') return 'bag';
+    if (item.slot === 'accessory') return 'accessory';
 
     switch (item.category.toLowerCase()) {
       case 'clothing':
-        return /dress|gown/.test(name) ? 'dress' : 'top';
+        return 'top';
       case 'shoes':
         return 'shoes';
       case 'bags':
@@ -204,22 +249,60 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private overlaySlotFor(item: MirrorItem): string {
+    if (item.slot) return item.slot;
     const kind = this.overlayKindForItem(item);
-    return kind === 'top' || kind === 'dress' ? 'clothing' : kind;
+    return kind;
   }
 
   get overlayItems(): MirrorItem[] {
     const priority: Record<OverlayKind, number> = {
       top: 0,
+      outerwear: 1,
+      bottom: 2,
       dress: 0,
-      shoes: 1,
-      bag: 2,
-      accessory: 3,
-      glasses: 4
+      shoes: 3,
+      bag: 4,
+      accessory: 5,
+      glasses: 6
     };
     return [...this.selectedItems].sort((left, right) =>
       priority[this.overlayKindForItem(left)] - priority[this.overlayKindForItem(right)]
     );
+  }
+
+  trackMirrorItem(_index: number, item: MirrorItem): string {
+    return item.id;
+  }
+
+  isLiked(itemId: string): boolean {
+    return this.likedItemIds.has(String(itemId));
+  }
+
+  toggleItemLike(item: MirrorItem): void {
+    if (!item.id) {
+      this.statusMessage = 'This piece cannot be added to your archive yet.';
+      return;
+    }
+    const userId = localStorage.getItem('the-archive-user-id') || 'default';
+    const active = !this.isLiked(item.id);
+    this.http.post<any>(`${environment.host}/api/archive/state/${encodeURIComponent(userId)}/likes/${encodeURIComponent(item.id)}`, { active })
+      .subscribe({
+        next: state => this.zone.run(() => {
+          this.likedItemIds = new Set((state?.likedIds || []).map((id: unknown) => String(id)));
+          this.sockets.publish('archive:state:update', { userId, state });
+          this.statusMessage = active ? `${item.name} added to your archive.` : `${item.name} removed from your liked archive.`;
+          this.voiceStatus = active ? `${item.name} added to your archive.` : `${item.name} removed from your archive.`;
+        }),
+        error: () => this.zone.run(() => {
+          this.statusMessage = `Could not update ${item.name} in your archive.`;
+        })
+      });
+  }
+
+  removeLookItem(item: MirrorItem): void {
+    this.removeItemFromLook(String(item.id));
+    this.statusMessage = `Removed ${item.name} from your look.`;
+    this.voiceStatus = `Removed ${item.name} from your look.`;
   }
 
   get viewBox(): string {
@@ -284,6 +367,23 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     ]);
   }
 
+  get outerwearPolygon(): string {
+    const leftShoulder = this.posePoint(11);
+    const rightShoulder = this.posePoint(12);
+    const leftHip = this.posePoint(23);
+    const rightHip = this.posePoint(24);
+    if (!leftShoulder || !rightShoulder || !leftHip || !rightHip) return '';
+    const width = Math.abs(rightShoulder.x - leftShoulder.x);
+    const leftElbow = this.posePoint(13) ?? { x: leftShoulder.x - width * .16, y: leftShoulder.y + width * .3 };
+    const rightElbow = this.posePoint(14) ?? { x: rightShoulder.x + width * .16, y: rightShoulder.y + width * .3 };
+    return this.asPoints([
+      { x: leftShoulder.x - width * .08, y: leftShoulder.y }, leftElbow,
+      { x: leftHip.x - width * .1, y: leftHip.y + width * .08 },
+      { x: rightHip.x + width * .1, y: rightHip.y + width * .08 }, rightElbow,
+      { x: rightShoulder.x + width * .08, y: rightShoulder.y }
+    ]);
+  }
+
   get dressPolygon(): string {
     const shoulderLeft = this.posePoint(11);
     const shoulderRight = this.posePoint(12);
@@ -303,6 +403,25 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       { x: kneeRight.x + width * 0.2, y: kneeRight.y },
       { x: kneeLeft.x - width * 0.2, y: kneeLeft.y },
       { x: hipLeft.x - width * 0.12, y: hipLeft.y }
+    ]);
+  }
+
+  get lowerBodyPolygon(): string {
+    const hipLeft = this.posePoint(23);
+    const hipRight = this.posePoint(24);
+    const kneeLeft = this.posePoint(25);
+    const kneeRight = this.posePoint(26);
+    const ankleLeft = this.posePoint(27) ?? this.posePoint(29);
+    const ankleRight = this.posePoint(28) ?? this.posePoint(30);
+    if (!hipLeft || !hipRight || !kneeLeft || !kneeRight || !ankleLeft || !ankleRight) return '';
+    const width = Math.abs(hipRight.x - hipLeft.x);
+    return this.asPoints([
+      { x: hipLeft.x - width * 0.06, y: hipLeft.y },
+      { x: kneeLeft.x - width * 0.16, y: kneeLeft.y },
+      { x: ankleLeft.x - width * 0.1, y: ankleLeft.y },
+      { x: ankleRight.x + width * 0.1, y: ankleRight.y },
+      { x: kneeRight.x + width * 0.16, y: kneeRight.y },
+      { x: hipRight.x + width * 0.06, y: hipRight.y }
     ]);
   }
 
@@ -365,10 +484,13 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.archiveItems.filter(item => item.saved);
   }
 
+  get recommendedArchiveItems(): WardrobeItem[] {
+    return [...this.archiveItems]
+      .sort((left, right) => Number(right.saved) - Number(left.saved))
+      .slice(0, 5);
+  }
+
   private get lookKey(): string {
-    if (this.selectedItems.length <= 1) {
-      return `piece-${this.itemId || this.itemName}-${this.itemColor}`.toLowerCase();
-    }
     return `look-${this.selectedItems.map(item => item.id).sort().join('-')}`.toLowerCase();
   }
 
@@ -385,6 +507,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.removeItemFromLook(String(item.id));
       this.statusMessage = `Removed ${item.name} from your look.`;
       this.voiceStatus = `Removed ${item.name} from the mirror.`;
+      this.publishMirrorState();
       return;
     }
 
@@ -393,6 +516,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       ? `Trying on ${item.name}.`
       : `Added ${item.name}. Enable the camera or say “turn on camera” to try it on.`;
     this.voiceStatus = `Added ${item.name} to your look.`;
+    this.publishMirrorState();
+    if (!this.cameraActive && !this.cameraStarting) void this.startCamera();
   }
 
   async startCamera(): Promise<void> {
@@ -401,6 +526,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     this.cameraStarting = true;
+    this.cameraStopRequested = false;
     this.errorMessage = '';
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -416,8 +542,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
             height: { ideal: 720 }
           }
         });
-        if (this.destroyed) {
+        if (this.destroyed || this.cameraStopRequested) {
           stream.getTracks().forEach(track => track.stop());
+          this.cameraStarting = false;
           return;
         }
         this.mediaStream = stream;
@@ -431,16 +558,22 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       video.srcObject = this.mediaStream;
       await video.play();
       await this.waitForVideoSize(video);
+      if (this.destroyed || this.cameraStopRequested) {
+        this.cameraStarting = false;
+        return;
+      }
       this.videoWidth = video.videoWidth;
       this.videoHeight = video.videoHeight;
       this.cameraActive = true;
+      this.publishMirrorState(true);
       this.statusMessage = 'Loading face and body tracking…';
       await this.initializeLandmarkers();
-      if (this.destroyed) {
+      if (this.destroyed || this.cameraStopRequested) {
         this.faceLandmarker?.close();
         this.poseLandmarker?.close();
         this.faceLandmarker = null;
         this.poseLandmarker = null;
+        this.cameraStarting = false;
         return;
       }
       this.statusMessage = this.selectedItems.length > 0
@@ -463,6 +596,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   stopCamera(): void {
+    this.cameraStopRequested = true;
+    this.cameraStarting = false;
     this.cameraActive = false;
     if (this.animationFrame) {
       cancelAnimationFrame(this.animationFrame);
@@ -479,6 +614,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.faceDetected = false;
     this.bodyDetected = false;
     this.statusMessage = 'Camera stopped.';
+    this.publishMirrorState(false);
   }
 
   toggleVoiceControl(): void {
@@ -516,24 +652,19 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    const title = this.selectedItems.map(item => item.name).join(' + ');
-    const note = this.selectedItems.length === 1
-      ? `${this.itemCategory}${this.itemColor ? ` · ${this.itemColor}` : ''}`
-      : this.selectedItems.map(item => `${item.category}${item.color ? ` · ${item.color}` : ''}`).join(' | ');
-    const look: SavedLook = {
-      key: this.lookKey,
-      title,
-      note,
-      image: this.itemImage
-    };
+    this.sockets.publish('archive:save-look', {
+      userId: localStorage.getItem('the-archive-user-id') || 'default',
+      itemIds: this.selectedItems.map(item => item.id)
+    });
+    this.saved = true;
+    this.statusMessage = 'Look saved to your archive.';
+  }
 
-    try {
-      this.savedLooksService.saveLook(look);
-      this.saved = true;
-      this.statusMessage = 'Look saved to your archive.';
-    } catch (error) {
-      this.errorMessage = `Could not save this look: ${this.describeError(error)}`;
-    }
+  resetLook(): void {
+    this.selectedItems = [];
+    this.clearCurrentItem();
+    this.publishMirrorState(false);
+    this.statusMessage = 'Select a look on your phone to begin.';
   }
 
   private async initializeLandmarkers(): Promise<void> {
@@ -568,7 +699,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     const recognition = new Recognition();
-    recognition.lang = 'en-US';
+    recognition.lang = navigator.language.toLowerCase().startsWith('fr') ? 'fr-FR' : 'en-US';
     recognition.continuous = true;
     recognition.interimResults = false;
     recognition.onresult = event => {
@@ -606,7 +737,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private handleVoiceCommand(transcript: string): void {
     this.lastVoiceCommand = transcript;
-    const command = this.normalizeVoiceText(transcript);
+    const command = this.toEnglishVoiceCommand(this.normalizeVoiceText(transcript));
 
     if (this.pendingVoiceQuestion && this.isYes(command)) {
       this.answerVoiceQuestion(true);
@@ -822,8 +953,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       id: String(item.id),
       name: item.name,
       category: item.category,
+      slot: item.slot,
       color: item.color,
-      image: item.image
+      image: item.image,
+      designer: item.designer,
+      price: item.price
     };
     const slot = this.overlaySlotFor(mirrorItem);
     this.selectedItems = [
@@ -831,6 +965,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       mirrorItem
     ];
     this.setCurrentItem(mirrorItem);
+    this.publishMirrorState();
   }
 
   private setCurrentItem(item: MirrorItem): void {
@@ -851,9 +986,20 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       } else {
         this.clearCurrentItem();
       }
+      this.publishMirrorState();
       return;
     }
     this.refreshSavedState();
+    this.publishMirrorState();
+  }
+
+  private publishMirrorState(cameraRequested = this.cameraActive): void {
+    this.sockets.publish('mirror:state:update', {
+      source: 'desktop',
+      selectedItems: this.selectedItems,
+      cameraRequested,
+      launch: false
+    });
   }
 
   private clearCurrentItem(): void {
@@ -866,13 +1012,45 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private refreshArchiveItems(): boolean {
+    const userId = localStorage.getItem('the-archive-user-id') || 'default';
+    forkJoin([
+      this.http.get<any[]>(`${environment.host}/api/archive/content?type=garment`),
+      this.http.get<any>(`${environment.host}/api/archive/state/${encodeURIComponent(userId)}`)
+    ]).subscribe({
+      next: ([entries, state]) => this.zone.run(() => {
+        this.savedLookKeys = new Set((state?.savedLooks || []).map((look: any) => look.key));
+        this.likedItemIds = new Set((state?.likedIds || []).map((id: unknown) => String(id)));
+        const sharedIds = new Set([...(state?.savedItemIds || []), ...(state?.wardrobeItemIds || [])]);
+        this.archiveItems = entries.map((item: any) => ({
+          id: String(item.id), name: item.name, designer: item.designer || '', slot: item.slot,
+          category: item.category || 'Accessories', color: item.color || '', price: item.price || '',
+          image: item.image?.startsWith('/') ? `${environment.host}${item.image}` : item.image,
+          saved: sharedIds.has(String(item.id))
+        }));
+      }),
+      error: () => this.zone.run(() => { this.archiveItems = []; this.voiceStatus = 'Shared archive is unavailable. Check the backend connection.'; })
+    });
+    return true;
+  }
+
+  private migrateLegacyArchive(): void {
+    const wardrobeKey = 'the-archive.wardrobe-items.v1';
+    const looksKey = 'the-archive.saved-looks.v1';
     try {
-      this.archiveItems = this.wardrobeService.getItems();
-      return true;
+      const rawItems = localStorage.getItem(wardrobeKey);
+      const rawLooks = localStorage.getItem(looksKey);
+      if (!rawItems && !rawLooks) return;
+      const wardrobeItems = rawItems ? JSON.parse(rawItems) : [];
+      const savedLooks = rawLooks ? JSON.parse(rawLooks) : [];
+      if (!Array.isArray(wardrobeItems) || !Array.isArray(savedLooks)) throw new Error('Legacy archive data is invalid.');
+      const userId = localStorage.getItem('the-archive-user-id') || 'default';
+      this.http.post(`${environment.host}/api/archive/state/${encodeURIComponent(userId)}/migrate`, { wardrobeItems, savedLooks })
+        .subscribe({
+          next: () => { localStorage.removeItem(wardrobeKey); localStorage.removeItem(looksKey); this.refreshArchiveItems(); },
+          error: () => { this.voiceStatus = 'Could not move this browser archive to the shared database.'; }
+        });
     } catch (error) {
-      this.archiveItems = [];
-      this.voiceStatus = `Archive items are unavailable: ${this.describeError(error)}`;
-      return false;
+      this.voiceStatus = `Local archive could not be migrated: ${this.describeError(error)}`;
     }
   }
 
@@ -920,15 +1098,30 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private normalizeVoiceText(value: string): string {
-    return value.toLowerCase().replace(/[.,!?;:]/g, ' ').replace(/\s+/g, ' ').trim();
+    return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?;:]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  private toEnglishVoiceCommand(command: string): string {
+    if (/^(oui|ouais|exactement|c est ca)$/.test(command)) return 'yes';
+    if (/^(non|nan)$/.test(command)) return 'no';
+    if (/\b(?:demarre|active|allume|lance)\b.*\b(?:camera|miroir)\b/.test(command)) return 'turn on camera';
+    if (/\b(?:arrete|eteins|desactive|coupe)\b.*\b(?:camera|miroir)\b/.test(command)) return 'turn off camera';
+    if (/\b(?:sauvegarde|enregistre)\b.*\b(?:look|tenue|ensemble)\b/.test(command)) return 'save this look';
+    const add = command.match(/^(?:ajoute|ajouter|mets|met)\s+(.+?)(?:\s+(?:a|dans|sur)\s+(?:(?:mon|ma|le|la)\s+)?(?:look|tenue|ensemble|miroir))?$/);
+    if (add) return `add ${add[1]}`;
+    const remove = command.match(/^(?:enleve|retire|supprime)\s+(.+?)(?:\s+(?:de|du|dans)\s+(?:(?:mon|ma|le|la)\s+)?(?:look|tenue|ensemble|miroir))?$/);
+    if (remove) return `remove ${remove[1]}`;
+    const search = command.match(/^(?:cherche|trouve|montre)\s+(.+)$/);
+    if (search) return `suggest ${search[1]}`;
+    return command;
   }
 
   private isYes(command: string): boolean {
-    return /^(yes|yeah|yep|correct|right|okay|ok)\b/.test(command);
+    return /^(yes|yeah|yep|correct|right|okay|ok|oui|ouais|exactement)\b/.test(command);
   }
 
   private isNo(command: string): boolean {
-    return /^(no|nope|not really|incorrect|skip)\b/.test(command);
+    return /^(no|nope|not really|incorrect|skip|non|nan)\b/.test(command);
   }
 
   private speak(message: string): void {
@@ -961,11 +1154,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    try {
-      this.saved = this.savedLooksService.getSavedLooks().some(look => look.key === this.lookKey);
-    } catch (error) {
-      this.errorMessage = `Saved looks are unavailable: ${this.describeError(error)}`;
-    }
+    this.saved = this.savedLookKeys.has(this.lookKey);
   }
 
   private createFaceLandmarker(vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>, delegate: 'GPU' | 'CPU'): Promise<FaceLandmarker> {

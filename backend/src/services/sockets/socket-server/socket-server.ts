@@ -2,11 +2,25 @@ import http, { Server } from 'http';
 import io from 'socket.io';
 import { Logger } from '../../../api/shared/utils/logger';
 import { config, getHostDomain } from '../../../config/environment';
+import mongoose from 'mongoose';
+import { ArchiveContent, UserArchive } from '../../../api/v1/archive/archive.model';
+
+const MirrorSnapshot = mongoose.models.MirrorSnapshot || mongoose.model('MirrorSnapshot', new mongoose.Schema({
+  _id: String,
+  selectedItems: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  availableItems: { type: [mongoose.Schema.Types.Mixed], default: [] },
+  cameraRequested: { type: Boolean, default: false },
+  launch: { type: Boolean, default: false },
+  outfitIndex: Number,
+  updatedAt: Number,
+  source: String
+}, { versionKey: false, collection: 'mirror_snapshots' }));
 
 
 export class SocketServer {
   private logger: Logger = new Logger();
   public io!: io.Server;
+  private mirrorState: any = { selectedItems: [], cameraRequested: false, launch: false, updatedAt: 0 };
 
   constructor() {
   }
@@ -18,8 +32,14 @@ export class SocketServer {
    */
   public async start(server: http.Server) {
     try {
+      const savedState: any = await MirrorSnapshot.findById('shared-mirror').lean();
+      if (savedState) {
+        delete savedState.availableItems;
+        this.mirrorState = { ...savedState, launch: false, cameraRequested: false };
+      }
+      await MirrorSnapshot.updateOne({ _id: 'shared-mirror' }, { $unset: { availableItems: 1 } });
       // create socket io server
-      this.io = new io.Server(server, { path: "", cors: { origin: "*" } });
+      this.io = new io.Server(server, { path: "/socket.io", cors: { origin: "*" } });
 
       // register events on connect
       this.onConnect();
@@ -45,6 +65,7 @@ export class SocketServer {
       socket.emit("welcome", {
         message: "connection was successful",
       });
+      socket.emit('mirror:state', this.mirrorState);
       this.onSubscribe(socket);
       this.onUnsubscribe(socket);
       this.onDisconnecting(socket);
@@ -92,7 +113,50 @@ export class SocketServer {
    */
   private onClientEvent(socket: io.Socket): void {
     socket.on('client:event', (data: any) => {
-      this.logger.debug('client event');
+      if (!data || typeof data.event !== 'string') return;
+      if (data.event === 'mirror:join') {
+        socket.emit('mirror:state', this.mirrorState);
+        return;
+      }
+      if (data.event === 'mirror:state:update' && data.data && typeof data.data === 'object') {
+        const launch = data.data.launch === true;
+        this.mirrorState = { ...this.mirrorState, ...data.data, launch: false, updatedAt: Date.now() };
+        void MirrorSnapshot.updateOne({ _id: 'shared-mirror' }, { $set: this.mirrorState }, { upsert: true }).catch(error => {
+          this.logger.error('Could not persist shared mirror state', error);
+        });
+        this.io.emit('mirror:state', { ...this.mirrorState, launch });
+        return;
+      }
+      if (data.event === 'mirror:command' && data.data && typeof data.data === 'object') {
+        this.io.emit('mirror:command', data.data);
+        return;
+      }
+      if (data.event === 'archive:state:update' && data.data && typeof data.data === 'object') {
+        const userId = typeof data.data.userId === 'string' ? data.data.userId : 'default';
+        const state = data.data.state || {};
+        const updates: Record<string, string[]> = {};
+        for (const field of ['likedIds', 'savedItemIds', 'wardrobeItemIds']) {
+          if (Array.isArray(state[field])) updates[field] = [...new Set((state[field] as unknown[]).filter((id): id is string => typeof id === 'string'))];
+        }
+        if (Object.keys(updates).length) {
+          void UserArchive.findByIdAndUpdate(userId, { $set: updates, $setOnInsert: { _id: userId } }, { upsert: true, new: true, setDefaultsOnInsert: true })
+            .lean().then(saved => this.io.emit('archive:state', saved))
+            .catch(error => this.logger.error('Could not persist shared archive state', error));
+        }
+        return;
+      }
+      if (data.event === 'archive:save-look' && data.data && Array.isArray(data.data.itemIds)) {
+        const userId = typeof data.data.userId === 'string' ? data.data.userId : 'default';
+        const ids = [...new Set(data.data.itemIds.filter((id: unknown) => typeof id === 'string'))];
+        void ArchiveContent.find({ _id: { $in: ids } }).lean().then(async items => {
+          if (!items.length || items.length !== ids.length) return;
+          const key = `look-${ids.slice().sort().join('-')}`;
+          const look = { key, title: items.map(item => item.name).join(' + '), note: items.map(item => item.type).join(' · '), itemIds: ids, image: items[0].image };
+          const saved = await UserArchive.findByIdAndUpdate(userId, { $addToSet: { savedLooks: look }, $setOnInsert: { _id: userId } }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
+          this.io.emit('archive:state', saved);
+        }).catch(error => this.logger.error('Could not save mirror look', error));
+        return;
+      }
       this.io.emit(data.event, data.data);
     });
   }

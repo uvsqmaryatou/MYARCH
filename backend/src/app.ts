@@ -1,4 +1,5 @@
 import http from 'http';
+import path from 'path';
 import cors from 'cors';
 import express from 'express';
 import mongoose from 'mongoose';
@@ -10,6 +11,7 @@ import { MongoAdapter } from './database';
 import { config, getHostDomain } from './config/environment';
 import { DIContainer, SocketsService } from './services';
 import { Logger } from './api/shared/utils/logger';
+import { seedArchiveContent } from './api/v1/archive/archive.seed';
 export class App {
     private logger: Logger = new Logger();
     private app!: express.Application;
@@ -57,6 +59,7 @@ export class App {
             .set('port', config.port)
             .set('env', config.environment)
             .use(cors())
+            .use('/media', express.static(path.resolve(__dirname, '../public/media')))
             .use(bodyParser.json({ limit: '5MB' }))
             .use(bodyParser.urlencoded({ extended: true }));
 
@@ -85,6 +88,7 @@ export class App {
         try {
             // connect to database
             await MongoAdapter.connect();
+            await seedArchiveContent();
             this.logger.success(`MongoDB is connected on ${config.mongo.uri}`);
             const Str = mongoose.Schema.Types.String as any;
             Str.checkRequired((v: string) => v != null);

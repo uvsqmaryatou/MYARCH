@@ -1,10 +1,11 @@
 <main class="try-on-page">
   <header class="try-on-header">
-    <a class="try-on-brand" routerLink="/home" aria-label="Back to The Archive">THE ARCHIVE</a>
+    <span class="try-on-brand">THE ARCHIVE</span>
     <div class="try-on-heading">
       <span class="try-on-kicker">VIRTUAL MIRROR</span>
       <strong>{{ itemName || 'Live try-on' }}</strong>
     </div>
+    <span class="mirror-connection" [class.is-online]="mirrorConnected">{{ mirrorConnected ? 'CONNECTED' : 'RECONNECTING' }}</span>
     <button class="camera-toggle" type="button" *ngIf="cameraActive" (click)="stopCamera()">Stop camera</button>
   </header>
 
@@ -27,6 +28,12 @@
                 </g>
                 <g *ngSwitchCase="'top'">
                   <polygon *ngIf="upperBodyPolygon" [attr.points]="upperBodyPolygon" [attr.fill]="overlayColorFor(item.color)"></polygon>
+                </g>
+                <g *ngSwitchCase="'outerwear'" class="overlay-outerwear">
+                  <polygon *ngIf="outerwearPolygon" [attr.points]="outerwearPolygon" [attr.fill]="overlayColorFor(item.color)"></polygon>
+                </g>
+                <g *ngSwitchCase="'bottom'">
+                  <polygon *ngIf="lowerBodyPolygon" [attr.points]="lowerBodyPolygon" [attr.fill]="overlayColorFor(item.color)"></polygon>
                 </g>
                 <g *ngSwitchCase="'dress'">
                   <polygon *ngIf="dressPolygon" [attr.points]="dressPolygon" [attr.fill]="overlayColorFor(item.color)"></polygon>
@@ -63,16 +70,24 @@
           <span class="camera-status-dot"></span>
           {{ faceDetected || bodyDetected ? 'TRACKING ACTIVE' : 'SEARCHING FOR FACE / BODY' }}
         </div>
-        <div class="camera-error" *ngIf="errorMessage" role="alert">{{ errorMessage }}</div>
-        <div class="camera-hint" *ngIf="cameraActive && !faceDetected && !bodyDetected">
-          Stand in the center of the frame
-        </div>
       </div>
-      <p class="camera-privacy">Video is processed locally in your browser. It is never sent or recorded.</p>
+      <div class="mirror-feedback" aria-live="polite">
+        <div class="tracking-card">
+          <span class="tracking-icon" aria-hidden="true">⌖</span>
+          <div>
+            <strong>{{ itemName ? 'Virtual try-on' : 'Live tracking' }}</strong>
+            <p>{{ statusMessage }}</p>
+            <p class="mirror-detection-feedback">{{ cameraActive ? (faceDetected ? 'Face detected' : 'Searching for face') + ' · ' + (bodyDetected ? 'Body detected' : 'Searching for body') : 'Enable camera to start face and body detection.' }}</p>
+            <p class="mirror-guidance" *ngIf="cameraActive && !faceDetected && !bodyDetected">Stand in the center of the frame.</p>
+          </div>
+        </div>
+        <p class="camera-privacy">Video stays in your browser. It is never sent or recorded.</p>
+        <p class="mirror-error" *ngIf="errorMessage" role="alert">{{ errorMessage }}</p>
+      </div>
     </section>
 
     <aside class="try-on-details">
-      <div class="item-preview" *ngIf="itemName; else chooseItem">
+      <div class="item-preview" *ngIf="itemName && selectedItems.length === 0; else chooseItem">
         <p class="try-on-kicker">{{ selectedItems.length > 1 ? 'YOUR LOOK' : 'SELECTED ITEM' }}</p>
         <img *ngIf="itemImage" [src]="itemImage" [alt]="itemName">
         <div class="item-copy">
@@ -81,20 +96,49 @@
         </div>
       </div>
       <ng-template #chooseItem>
-        <div class="item-empty">
+        <div class="item-empty" *ngIf="selectedItems.length === 0">
           <p class="try-on-kicker">CHOOSE AN ITEM</p>
-          <h1>Your wardrobe,<br>in the mirror.</h1>
-          <p>Select “Try on mirror” from Discover or My archive to display an item here.</p>
+          <h1>Your wardrobe,<br>reimagined.</h1>
+          <p>Select a look on your phone to begin.</p>
         </div>
       </ng-template>
 
-      <div class="tracking-card">
-        <span class="tracking-icon" aria-hidden="true">⌖</span>
-        <div>
-          <strong>{{ itemName ? 'Virtual try-on' : 'Live tracking' }}</strong>
-          <p>{{ statusMessage }}</p>
+      <section class="mirror-look-list" aria-label="Current look">
+        <div class="mirror-look-heading">
+          <div><p class="try-on-kicker">CURRENT LOOK</p><strong>{{ selectedItems.length }} {{ selectedItems.length === 1 ? 'piece' : 'pieces' }}</strong></div>
+          <span *ngIf="selectedItems.length === 0">No pieces selected</span>
         </div>
-      </div>
+        <article class="mirror-look-item" *ngFor="let item of selectedItems; trackBy: trackMirrorItem">
+          <img *ngIf="item.image" [src]="item.image" [alt]="item.name">
+          <div class="mirror-look-item-info">
+            <strong>{{ item.name }}</strong>
+            <span>{{ item.category }}<ng-container *ngIf="item.color"> · {{ item.color }}</ng-container></span>
+            <span *ngIf="item.designer">{{ item.designer }}</span>
+            <span *ngIf="item.price">{{ item.price }}</span>
+          </div>
+          <div class="mirror-look-item-actions">
+            <button type="button" class="mirror-like-button" [class.is-liked]="isLiked(item.id)" [attr.aria-label]="isLiked(item.id) ? 'Remove ' + item.name + ' from archive' : 'Like ' + item.name + ' and add to archive'" (click)="toggleItemLike(item)">{{ isLiked(item.id) ? '♥' : '♡' }}</button>
+            <button type="button" class="mirror-remove-button" [attr.aria-label]="'Remove ' + item.name + ' from this look'" (click)="removeLookItem(item)">×</button>
+          </div>
+        </article>
+      </section>
+
+      <section
+        class="mirror-recommendations"
+        [class.has-current-look]="selectedItems.length > 0"
+        [class.has-many-pieces]="selectedItems.length > 2"
+        *ngIf="recommendedArchiveItems.length > 0"
+        aria-label="Recommended pieces">
+        <div class="mirror-recommendations-heading">
+          <p class="try-on-kicker">RECOMMENDED PIECES</p>
+          <span>Choose an item to try it on</span>
+        </div>
+        <button class="mirror-recommendation-item" type="button" *ngFor="let item of recommendedArchiveItems" (click)="selectArchiveItem(item)">
+          <img [src]="item.image" [alt]="item.name">
+          <span><strong>{{ item.name }}</strong><small>{{ item.designer }} · {{ item.category }}<ng-container *ngIf="item.color"> · {{ item.color }}</ng-container></small></span>
+          <i>TRY ON</i>
+        </button>
+      </section>
 
       <section class="voice-control" aria-label="Voice controls">
         <div class="voice-control-heading">
@@ -116,53 +160,20 @@
         <p class="voice-privacy">Microphone access is required. Your browser’s speech service may process voice input online.</p>
       </section>
 
-      <section class="mirror-archive" aria-label="Saved items in your personal archive">
-        <div class="mirror-archive-heading">
-          <div>
-            <p class="try-on-kicker">MY ARCHIVE</p>
-            <strong>Saved items</strong>
-          </div>
-          <span>{{ savedArchiveItems.length }} saved</span>
-        </div>
-        <p class="mirror-archive-hint">
-          {{ selectedItems.length }} in your look. Add items from different types; another item of the same type replaces it.
-        </p>
-        <div class="mirror-archive-list" *ngIf="savedArchiveItems.length > 0; else noSavedArchiveItems">
-          <button
-            class="mirror-archive-item"
-            [class.selected]="isArchiveItemSelected(item)"
-            [attr.aria-pressed]="isArchiveItemSelected(item)"
-            type="button"
-            *ngFor="let item of savedArchiveItems"
-            (click)="selectArchiveItem(item)">
-            <img [src]="item.image" [alt]="item.name">
-            <span class="mirror-archive-copy">
-              <strong>{{ item.name }}</strong>
-              <small>{{ item.designer }} · {{ item.category }} · {{ item.color }}</small>
-            </span>
-            <span class="mirror-archive-action">{{ isArchiveItemSelected(item) ? 'Remove' : 'Add to look' }}</span>
-          </button>
-        </div>
-        <ng-template #noSavedArchiveItems>
-          <p class="mirror-archive-empty">You have no saved items yet. Save pieces from Discover to find them here.</p>
-          <a class="mirror-archive-link" routerLink="/home" [queryParams]="{ view: 'archive' }">Open My archive →</a>
-        </ng-template>
-      </section>
-
       <button
         *ngIf="cameraActive && errorMessage"
         class="save-look-button"
         type="button"
         (click)="startCamera()">Retry tracking</button>
       <button
-        *ngIf="cameraActive && selectedItems.length > 0"
+        *ngIf="selectedItems.length > 0"
         class="save-look-button"
         type="button"
         [disabled]="saved"
         (click)="saveLook()">
         {{ saved ? '✓ Saved to My archive' : 'Save this look' }}
       </button>
-      <a class="back-to-archive" routerLink="/home" [queryParams]="{ view: 'archive' }">Back to My archive <span aria-hidden="true">→</span></a>
+      <button *ngIf="selectedItems.length > 0" class="mirror-clear-button" type="button" (click)="resetLook()">Clear current look</button>
     </aside>
   </div>
 </main>

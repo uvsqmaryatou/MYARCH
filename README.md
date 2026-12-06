@@ -69,7 +69,7 @@ ng serve --host 0.0.0.0
 
 ### Virtual mirror
 
-Open the frontend on `localhost` or HTTPS, then choose **Try on mirror** for an item. The mirror also lists saved archive items so you can select them without returning to the main archive. Combine items from different try-on types in one look; selecting another item of the same type replaces the current one. Start voice control from the mirror and allow microphone access, then try commands such as “add the Sunday blazer,” “remove the shoulder bag,” “turn on camera,” “suggest green T-shirts,” or “save this look.” Add/remove commands match saved item names and metadata; if more than one item matches, say the full item name. The mirror speaks yes/no questions and can use your answers to confirm a search, keep or skip a suggestion, or save a look. Camera and microphone permissions are still controlled by the browser; voice cannot bypass them. Browser speech recognition support varies, and its speech service may process voice input online. Face and pose landmarks are processed in the browser; the webcam stream is not uploaded or recorded. MediaPipe models are downloaded on first use. Voice searches use saved archive items stored in the browser and match item names, categories, and colors. The webcam overlays are temporary 2D category previews, not exact garment-fit simulations.
+The Angular app is the large-screen mirror. It opens at `/mirror`, waits for a phone selection, and displays the selected pieces over the webcam preview. Use **Clear current look** or the voice controls for mirror-native actions; **Save this look** adds the outfit to the shared archive. Camera and microphone permissions remain controlled by the browser. Face and pose landmarks are processed locally; the webcam stream is not uploaded or recorded. MediaPipe models are downloaded on first use. The webcam overlays are temporary 2D category previews, not exact garment-fit simulations.
 
 For backend, inside *`backend`* folder:
 > Run backend:
@@ -78,3 +78,11 @@ npm run dev
 ```
 
 **Do not forget**: mongod.exe (if on Windows) must be running for the Database to be used. 
+
+### Shared mobile mirror
+
+The mobile app is the content and wardrobe control center. The Angular app is the Smart Mirror and opens directly on `/mirror`. Both use the same backend and MongoDB database: `archive_content` stores canonical looks, garments, designers, collections and edits; `user_archives` stores likes, saved item IDs, wardrobe IDs and saved outfits. Stable content IDs are sent in the mirror state, which is persisted in `mirror_snapshots`. Startup inserts the initial catalog only when an ID is absent, so later runs preserve edits. The backend serves the catalog images from `/media`.
+
+Start MongoDB, then start `backend`, `frontend` and `Mobile_Version`. The local URLs are `http://localhost:8080`, `http://localhost:4200` and `http://localhost:8443`. Open the Angular mirror on the computer and the mobile Vite URL on the phone using the computer’s LAN IP. On the phone, open **Mirror**; set **Shared backend address** to the computer’s reachable backend URL (for example `http://192.168.1.20:8080` on the same Wi-Fi), and choose **Launch desktop mirror**. Select a runway look or garment on the phone to update the mirror without refreshing. Likes, wardrobe changes and saved outfits use the shared database. Mirror changes and saves are sent back to the phone over Socket.IO. Older desktop archive and saved-look entries in local storage are imported into the shared database on first mirror launch.
+
+Use the computer’s LAN address rather than `localhost` on the phone. Direct browser speech recognition needs HTTPS; on local HTTP, use the phone keyboard’s dictation microphone in the mirror command field. HTTPS is also needed for camera access from a phone or connections over the public internet. The desktop browser must already have the mirror open and connected, since a web page cannot start a browser that is closed. The current app uses a shared default profile because it has no sign-in flow; both devices therefore see the same archive.
