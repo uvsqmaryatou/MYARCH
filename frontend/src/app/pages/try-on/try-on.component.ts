@@ -123,7 +123,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   mirrorConnected = false;
   voiceQuestion: string | null = null;
   lastVoiceCommand = '';
-  informationPanelOpen = false;
+  informationPanelOpen = true;
+  archivePanelOpen = false;
+  recommendationPanelOpen = false;
+  recommendationPreviewItem: MirrorItem | null = null;
   gestureFeedback = '';
   gestureHandDetected = false;
   recommendationIndex = -1;
@@ -149,14 +152,16 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private initialVoiceCommand = '';
   private pendingVoiceQuestion: VoiceQuestion | null = null;
   private pendingArchiveVoiceCommand: string | null = null;
+  private pendingRecommendationQuery: string | null = null;
   private wakeWordExpiresAt = 0;
   private archiveItems: WardrobeItem[] = [];
   private archiveItemsLoaded = false;
+  private confirmedArchiveItemIds = new Set<string>();
   private savedLookKeys = new Set<string>();
   private suggestionItems: WardrobeItem[] = [];
-  private suggestionIndex = -1;
   private swipeGestureTracks = new Map<number, SwipeGestureTrack>();
   private lastRecommendationSwipeAt = 0;
+  private archiveSwipeIndex = -1;
   private gestureFeedbackTimer: number | null = null;
 
   constructor(
@@ -293,9 +298,39 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       accessory: 5,
       glasses: 6
     };
-    return [...this.selectedItems].sort((left, right) =>
+    const preview = this.recommendationPanelOpen ? this.recommendationPreviewItem : null;
+    const items = preview
+      ? [
+          ...this.selectedItems.filter(selected =>
+            !this.previewReplacesSelectedItem(selected, preview)
+          ),
+          preview
+        ]
+      : this.selectedItems;
+    return [...items].sort((left, right) =>
       priority[this.overlayKindForItem(left)] - priority[this.overlayKindForItem(right)]
     );
+  }
+
+  private previewReplacesSelectedItem(selected: MirrorItem, preview: MirrorItem): boolean {
+    const selectedSlots = this.bodySlotsForItem(selected);
+    return this.bodySlotsForItem(preview).some(slot => selectedSlots.includes(slot));
+  }
+
+  private bodySlotsForItem(item: MirrorItem): string[] {
+    const kind = this.overlayKindForItem(item);
+    switch (kind) {
+      case 'top':
+        return ['upper'];
+      case 'bottom':
+        return ['lower'];
+      case 'dress':
+        return ['upper', 'lower'];
+      case 'outerwear':
+        return ['outerwear'];
+      default:
+        return [kind];
+    }
   }
 
   trackMirrorItem(_index: number, item: MirrorItem): string {
@@ -304,6 +339,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   isLiked(itemId: string): boolean {
     return this.likedItemIds.has(String(itemId));
+  }
+
+  isInArchive(itemId: string): boolean {
+    return this.archiveItemIds.has(String(itemId));
   }
 
   toggleItemLike(item: MirrorItem): void {
@@ -336,12 +375,6 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       });
   }
 
-  removeLookItem(item: MirrorItem): void {
-    this.removeItemFromLook(String(item.id));
-    this.statusMessage = `Removed ${item.name} from your look.`;
-    this.voiceStatus = `Removed ${item.name} from your look.`;
-  }
-
   get viewBox(): string {
     return `0 0 ${this.videoWidth} ${this.videoHeight}`;
   }
@@ -350,6 +383,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     const color = itemColor.toLowerCase();
     if (/ivory|white|cream/.test(color)) {
       return '#e8e1d5';
+    }
+    if (/pistachio/.test(color)) {
+      return '#b8cc59';
+    }
+    if (/sage/.test(color)) {
+      return '#91a681';
+    }
+    if (/forest/.test(color)) {
+      return '#275343';
     }
     if (/olive|green|pistachio/.test(color)) {
       return '#687452';
@@ -522,9 +564,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   get recommendedArchiveItems(): WardrobeItem[] {
-    return [...this.archiveItems]
-      .filter(item => !this.archiveItemIds.has(String(item.id)))
-      .slice(0, 5);
+    return this.suggestionItems.slice(0, 4);
   }
 
   private get lookKey(): string {
@@ -538,8 +578,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   selectArchiveItem(item: WardrobeItem): void {
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
-    this.suggestionItems = [];
-    this.suggestionIndex = -1;
+    const archiveIndex = this.myArchiveItems.findIndex(
+      archiveItem => String(archiveItem.id) === String(item.id)
+    );
+    if (archiveIndex >= 0) {
+      this.archiveSwipeIndex = archiveIndex;
+    }
+    this.suggestionItems = this.suggestionItems.filter(
+      suggestion => String(suggestion.id) !== String(item.id)
+    );
     const recommendationIndex = this.recommendedArchiveItems.findIndex(
       recommendation => String(recommendation.id) === String(item.id)
     );
@@ -547,6 +594,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.recommendationIndex = recommendationIndex;
     }
     if (this.isArchiveItemSelected(item)) {
+      this.confirmedArchiveItemIds.delete(String(item.id));
       this.removeItemFromLook(String(item.id));
       this.statusMessage = `Removed ${item.name} from your look.`;
       this.voiceStatus = `Removed ${item.name} from the mirror.`;
@@ -555,6 +603,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     this.selectItem(item);
+    if (archiveIndex >= 0) {
+      this.confirmedArchiveItemIds.add(String(item.id));
+    }
     this.statusMessage = this.cameraActive
       ? `Trying on ${item.name}.`
       : `Added ${item.name}. Enable the camera or say “turn on camera” to try it on.`;
@@ -723,6 +774,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   resetLook(): void {
     this.selectedItems = [];
+    this.confirmedArchiveItemIds.clear();
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.archiveSwipeIndex = -1;
     this.clearCurrentItem();
     this.publishMirrorState(false);
     this.statusMessage = 'Select a look on your phone to begin.';
@@ -780,6 +835,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
           this.voiceStatus = 'I did not hear a command. Start with “mirror” when ready.';
           return;
         }
+        if ((event.error === 'network' || event.error === 'aborted') && this.voiceListening) {
+          this.voiceStatus = 'Voice recognition was interrupted. Reconnecting…';
+          this.scheduleVoiceRecognitionRestart(recognition);
+          return;
+        }
         this.voiceListening = false;
         this.voiceStatus = this.describeVoiceError(event.error);
       });
@@ -787,17 +847,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     recognition.onend = () => {
       this.zone.run(() => {
         if (this.voiceListening && !this.destroyed) {
-          this.voiceRestartTimer = window.setTimeout(() => {
-            this.voiceRestartTimer = null;
-            if (!this.voiceListening || this.destroyed) return;
-            try {
-              recognition.start();
-              this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
-            } catch (error) {
-              this.voiceListening = false;
-              this.voiceStatus = `Could not continue voice recognition: ${this.describeError(error)}`;
-            }
-          }, 250);
+          this.scheduleVoiceRecognitionRestart(recognition, 250);
           return;
         }
         this.voiceListening = false;
@@ -819,6 +869,27 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       window.clearTimeout(this.voiceRestartTimer);
       this.voiceRestartTimer = null;
     }
+  }
+
+  private scheduleVoiceRecognitionRestart(recognition: SpeechRecognitionLike, delay = 1500): void {
+    if (this.voiceRestartTimer !== null || !this.voiceListening || this.destroyed) {
+      return;
+    }
+    this.voiceRestartTimer = window.setTimeout(() => {
+      this.voiceRestartTimer = null;
+      if (!this.voiceListening || this.destroyed) return;
+      try {
+        recognition.start();
+        this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
+      } catch (error) {
+        if (this.describeError(error).includes('already started')) {
+          this.scheduleVoiceRecognitionRestart(recognition, 500);
+          return;
+        }
+        this.voiceListening = false;
+        this.voiceStatus = `Could not continue voice recognition: ${this.describeError(error)}`;
+      }
+    }, delay);
     this.voiceStatus = 'Voice control stopped.';
     window.speechSynthesis?.cancel();
   }
@@ -873,7 +944,33 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (/^(?:close|hide|dismiss)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
       this.informationPanelOpen = false;
+      this.archivePanelOpen = false;
+      this.closeRecommendations();
       this.voiceStatus = 'Information panel closed.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (/^(?:remove|close|hide|dismiss|clear)\s+(?:the\s+)?recommendations?$/.test(command)) {
+      this.closeRecommendations();
+      this.voiceStatus = 'Recommendations closed. Your current look is unchanged.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?archive$/.test(command)) {
+      this.informationPanelOpen = true;
+      this.archivePanelOpen = true;
+      this.closeRecommendations();
+      this.refreshArchiveItems();
+      this.voiceStatus = 'My archive opened.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (/^(?:close|hide|dismiss)\s+(?:my\s+)?(?:the\s+)?archive$/.test(command)) {
+      this.archivePanelOpen = false;
+      this.voiceStatus = 'My archive closed.';
       this.speak(this.voiceStatus);
       return;
     }
@@ -922,14 +1019,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     const query = this.extractArchiveQuery(command);
     if (query) {
-      this.askVoiceQuestion(
-        `I heard “${query}”. Is that right? Say yes or no.`,
-        () => this.searchArchive(query),
-        () => {
-          this.voiceStatus = 'Okay. Tell me what you would like to find instead.';
-          this.speak(this.voiceStatus);
-        }
-      );
+      this.searchArchive(query);
       return;
     }
 
@@ -962,12 +1052,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     const terms = this.getSearchTerms(query);
-    const recommendedIds = new Set(this.recommendedArchiveItems.map(item => String(item.id)));
     const matches = terms.length === 0
       ? []
       : this.archiveItems.filter(item =>
-        (this.archiveItemIds.has(String(item.id)) || recommendedIds.has(String(item.id)))
-        && this.matchesArchiveItem(item, terms)
+        this.matchesArchiveItem(item, terms)
       );
 
     if (matches.length === 0) {
@@ -986,6 +1074,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     const item = matches[0];
     const itemId = String(item.id);
     if (action === 'add') {
+      const recommendationIndex = this.recommendedArchiveItems.findIndex(
+        recommendation => String(recommendation.id) === itemId
+      );
+      if (this.recommendationPanelOpen && recommendationIndex >= 0) {
+        this.previewRecommendation(item, recommendationIndex);
+        return true;
+      }
+
+      this.confirmedArchiveItemIds.add(itemId);
       if (this.isArchiveItemSelected(item)) {
         this.voiceStatus = `${item.name} is already in your look.`;
       } else {
@@ -996,6 +1093,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         this.voiceStatus = `Added ${item.name} to your look.`;
       }
     } else if (this.isArchiveItemSelected(item)) {
+      this.confirmedArchiveItemIds.delete(itemId);
       this.removeItemFromLook(itemId);
       this.statusMessage = `Removed ${item.name} from your look.`;
       this.voiceStatus = `Removed ${item.name} from your look.`;
@@ -1026,8 +1124,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private searchArchive(query: string): void {
-    if (!this.refreshArchiveItems()) {
-      this.speak(this.voiceStatus);
+    if (!this.archiveItemsLoaded) {
+      this.pendingRecommendationQuery = query;
+      this.voiceStatus = 'Loading matching archive items…';
+      this.refreshArchiveItems();
       return;
     }
 
@@ -1038,51 +1138,74 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    this.suggestionItems = this.archiveItems.filter(item =>
-      item.saved && this.matchesArchiveItem(item, terms)
-    );
-    this.suggestionIndex = -1;
+    this.suggestionItems = this.archiveItems
+      .filter(item => this.matchesArchiveItem(item, terms))
+      .slice(0, 4);
 
     if (this.suggestionItems.length === 0) {
-      this.suggestionIndex = -1;
-      this.voiceStatus = `I could not find saved archive items matching “${query}”. Try another colour or item type.`;
+      this.closeRecommendations();
+      this.voiceStatus = `I could not find archive items matching “${query}”. Try another colour or item type.`;
       this.speak(this.voiceStatus);
       return;
     }
 
-    this.showSuggestion(0);
+    this.informationPanelOpen = true;
+    this.archivePanelOpen = false;
+    this.recommendationPanelOpen = true;
+    this.recommendationPreviewItem = null;
+    this.recommendationIndex = -1;
+    this.voiceStatus = `I found ${this.suggestionItems.length} recommendations for “${query}”.`;
+    this.speak(this.voiceStatus);
   }
 
-  private showSuggestion(index: number): void {
-    const item = this.suggestionItems[index];
-    if (!item) {
-      this.suggestionIndex = -1;
-      this.suggestionItems = [];
-      this.voiceStatus = 'There are no more matching items in your archive. Try another search.';
-      this.speak(this.voiceStatus);
-      return;
-    }
+  private closeRecommendations(): void {
+    this.recommendationPanelOpen = false;
+    this.recommendationPreviewItem = null;
+    this.suggestionItems = [];
+    this.recommendationIndex = -1;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+  }
 
-    this.suggestionIndex = index;
-    this.selectItem(item);
+  previewRecommendation(item: WardrobeItem, index: number): void {
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.recommendationIndex = index;
+    this.recommendationPreviewItem = this.toMirrorItem(item);
+    this.gestureFeedback = `Previewing ${item.name}`;
     this.askVoiceQuestion(
-      `I found ${item.name} in your archive. Would you like to try it on? Say yes or no.`,
+      `Would you like to keep ${item.name} in your look? Say yes to replace the current item in that area, or no to restore it.`,
+      () => this.keepRecommendation(item),
       () => {
-        this.voiceStatus = `Keeping ${item.name} as your current suggestion.`;
+        this.recommendationPreviewItem = null;
+        this.voiceStatus = `Skipped ${item.name}. Your previous item has been restored.`;
         this.speak(this.voiceStatus);
-        if (!this.cameraActive) {
-          void this.startCamera();
-        }
-      },
-      () => {
-        this.removeItemFromLook(String(item.id));
-        this.showSuggestion(index + 1);
       }
     );
   }
 
+  private keepRecommendation(item: WardrobeItem): void {
+    const mirrorItem = this.toMirrorItem(item);
+    const replacedIds = new Set(this.selectedItems
+      .filter(selected => this.previewReplacesSelectedItem(selected, mirrorItem))
+      .map(selected => String(selected.id)));
+    this.selectedItems = this.selectedItems.filter(
+      selected => !replacedIds.has(String(selected.id))
+    );
+    replacedIds.forEach(id => this.confirmedArchiveItemIds.delete(id));
+    this.confirmedArchiveItemIds.add(String(item.id));
+    this.recommendationPreviewItem = null;
+    this.selectItem(item);
+    this.statusMessage = `Trying on ${item.name}.`;
+    this.voiceStatus = `${item.name} is now in your look. Say “remove ${item.name}” to take it off.`;
+    this.speak(this.voiceStatus);
+  }
+
   private detectRecommendationSwipe(pose: NormalizedLandmark[], now: number): void {
-    if (this.recommendedArchiveItems.length === 0) {
+    const swipeItems = this.archivePanelOpen
+      ? this.myArchiveItems
+      : this.recommendationPanelOpen ? this.recommendedArchiveItems : [];
+    if (swipeItems.length === 0) {
       this.swipeGestureTracks.clear();
       this.gestureHandDetected = false;
       return;
@@ -1122,24 +1245,66 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       if (x - track.startX >= SWIPE_DISTANCE) {
         this.lastRecommendationSwipeAt = now;
         this.swipeGestureTracks.clear();
-        this.advanceRecommendation();
+        if (this.archivePanelOpen) {
+          this.advanceArchiveItem();
+        } else {
+          this.advanceRecommendation();
+        }
         return;
       }
     }
   }
 
-  private advanceRecommendation(): void {
-    const recommendations = this.recommendedArchiveItems;
-    if (recommendations.length === 0) {
+  private advanceArchiveItem(): void {
+    const items = this.myArchiveItems;
+    if (items.length === 0) {
       return;
     }
 
-    const nextIndex = this.recommendationIndex < 0 || this.recommendationIndex >= recommendations.length
-      ? 0
-      : (this.recommendationIndex + 1) % recommendations.length;
-    const item = recommendations[nextIndex];
-    this.recommendationIndex = nextIndex;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    const selectedIndex = items.findIndex(item =>
+      this.isArchiveItemSelected(item) && !this.confirmedArchiveItemIds.has(String(item.id))
+    );
+    const currentIndex = this.archiveSwipeIndex >= 0 && this.archiveSwipeIndex < items.length
+      ? this.archiveSwipeIndex
+      : selectedIndex;
+    let nextIndex = -1;
+    for (let offset = 1; offset <= items.length; offset += 1) {
+      const candidateIndex = currentIndex < 0 ? offset - 1 : (currentIndex + offset) % items.length;
+      if (!this.confirmedArchiveItemIds.has(String(items[candidateIndex].id))) {
+        nextIndex = candidateIndex;
+        break;
+      }
+    }
+    if (nextIndex < 0) {
+      this.gestureFeedback = 'All archive items are kept in your look. Say “remove” to take one off.';
+      this.voiceStatus = this.gestureFeedback;
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    this.archiveSwipeIndex = nextIndex;
+    const item = items[nextIndex];
+    const archiveItemIds = new Set(items.map(archiveItem => String(archiveItem.id)));
+    this.selectedItems = this.selectedItems.filter(
+      selected => !archiveItemIds.has(String(selected.id))
+        || this.confirmedArchiveItemIds.has(String(selected.id))
+    );
     this.selectItem(item);
+    this.askVoiceQuestion(
+      `Would you like to keep ${item.name} in your look? Say yes to keep it, or swipe right to try another item.`,
+      () => {
+        this.confirmedArchiveItemIds.add(String(item.id));
+        this.voiceStatus = `Keeping ${item.name} in your look. Say “remove ${item.name}” to take it off.`;
+        this.speak(this.voiceStatus);
+      },
+      () => {
+        this.removeItemFromLook(String(item.id));
+        this.voiceStatus = `Skipped ${item.name}. Swipe right to try another item.`;
+        this.speak(this.voiceStatus);
+      }
+    );
     this.gestureFeedback = `Trying on ${item.name}`;
     if (this.gestureFeedbackTimer !== null) {
       window.clearTimeout(this.gestureFeedbackTimer);
@@ -1150,8 +1315,47 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }, 2400);
   }
 
+  private advanceRecommendation(): void {
+    const recommendations = this.recommendedArchiveItems;
+    if (recommendations.length === 0) {
+      return;
+    }
+
+    const nextIndex = this.recommendationIndex < 0 ? 0 : this.recommendationIndex + 1;
+    if (nextIndex >= recommendations.length) {
+      this.closeRecommendations();
+      this.voiceStatus = 'No more recommendations. Your original look has been restored.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    const item = recommendations[nextIndex];
+    this.previewRecommendation(item, nextIndex);
+    if (this.gestureFeedbackTimer !== null) {
+      window.clearTimeout(this.gestureFeedbackTimer);
+    }
+    this.gestureFeedbackTimer = window.setTimeout(() => {
+      this.gestureFeedback = '';
+      this.gestureFeedbackTimer = null;
+    }, 2400);
+  }
+
   private selectItem(item: WardrobeItem): void {
-    const mirrorItem: MirrorItem = {
+    const mirrorItem = this.toMirrorItem(item);
+    const slot = this.overlaySlotFor(mirrorItem);
+    this.selectedItems = [
+      ...this.selectedItems.filter(selected =>
+        this.confirmedArchiveItemIds.has(String(selected.id))
+        || this.overlaySlotFor(selected) !== slot
+      ),
+      mirrorItem
+    ];
+    this.setCurrentItem(mirrorItem);
+    this.publishMirrorState();
+  }
+
+  private toMirrorItem(item: WardrobeItem): MirrorItem {
+    return {
       id: String(item.id),
       name: item.name,
       category: item.category,
@@ -1161,13 +1365,6 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       designer: item.designer,
       price: item.price
     };
-    const slot = this.overlaySlotFor(mirrorItem);
-    this.selectedItems = [
-      ...this.selectedItems.filter(selected => this.overlaySlotFor(selected) !== slot),
-      mirrorItem
-    ];
-    this.setCurrentItem(mirrorItem);
-    this.publishMirrorState();
   }
 
   private setCurrentItem(item: MirrorItem): void {
@@ -1180,6 +1377,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private removeItemFromLook(id: string): void {
+    this.confirmedArchiveItemIds.delete(id);
     this.selectedItems = this.selectedItems.filter(item => item.id !== id);
     if (this.itemId === id) {
       const currentItem = this.selectedItems[this.selectedItems.length - 1];
@@ -1244,6 +1442,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         if (pendingCommand) {
           this.handleVoiceItemCommand(pendingCommand);
         }
+        const pendingRecommendationQuery = this.pendingRecommendationQuery;
+        this.pendingRecommendationQuery = null;
+        if (pendingRecommendationQuery) {
+          this.searchArchive(pendingRecommendationQuery);
+        }
       }),
       error: () => this.zone.run(() => {
         this.archiveRefreshSubscription = undefined;
@@ -1305,6 +1508,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       green: ['green', 'olive', 'pistachio'],
       glasses: ['frame', 'frames', 'glasses', 'eyewear'],
       lunettes: ['frame', 'frames', 'glasses', 'eyewear', 'lunettes'],
+      pistashio: ['pistashio', 'pistachio'],
       shirt: ['shirt', 'tshirt', 'tee', 'top'],
       shoe: ['shoe', 'loafer', 'sneaker', 'boot'],
       tshirt: ['tshirt', 'shirt', 'tee', 'top'],
@@ -1373,6 +1577,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
     if (error === 'audio-capture') {
       return 'No microphone was found on this device.';
+    }
+    if (error === 'network') {
+      return 'The browser speech service lost its network connection. Listening will reconnect automatically.';
     }
     return `Voice recognition error: ${error}.`;
   }

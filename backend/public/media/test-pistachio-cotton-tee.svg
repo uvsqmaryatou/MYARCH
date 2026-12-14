@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Pistachio T-Shirt by Verdant Form</title>
+  <defs>
+    <linearGradient id="fabric" x1="0" y1="0" x2=".8" y2="1">
+      <stop offset="0" stop-color="#d0dd86"/>
+      <stop offset="1" stop-color="#9daf4d"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#59613c" flood-opacity=".18"/>
+    </filter>
+  </defs>
+  <rect width="600" height="720" fill="#f5f2e9"/>
+  <circle cx="300" cy="320" r="220" fill="#ecebd9"/>
+  <g filter="url(#shadow)">
+    <path d="M213 130 263 108h74l50 22 91 57-57 96-42-25v286H221V258l-42 25-57-96z" fill="url(#fabric)" stroke="#899747" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M263 109c2 35 15 53 37 53s35-18 37-53" fill="#f5f2e9" stroke="#899747" stroke-width="8"/>
+    <path d="m120 188 57 20 2-17-44-27zm360 0-57 20-2-17 44-27z" fill="#dce59e" opacity=".8"/>
+    <path d="M250 247h100v278H250z" fill="#c0d46e" opacity=".18"/>
+    <circle cx="385" cy="285" r="23" fill="#e6edbf" stroke="#899747" stroke-width="3"/>
+    <path d="M385 271v28m-14-14h28" stroke="#71803d" stroke-width="3" stroke-linecap="round"/>
+  </g>
+  <text x="300" y="630" fill="#536039" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">VERDANT FORM</text>
+  <text x="300" y="665" fill="#7c8068" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">PISTACHIO T-SHIRT</text>
+</svg>

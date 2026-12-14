@@ -14,6 +14,9 @@ const content = [
   { _id: 'garment-sculptural-coat', type: 'garment', name: 'Sculptural black coat', designer: 'Acne Studios', category: 'Clothing', slot: 'outerwear', color: 'Black', price: '$1,180', image: '/media/4fee6.png' },
   { _id: 'garment-hunter-boot', type: 'garment', name: 'Hunter red boot', designer: 'Hunter', category: 'Shoes', slot: 'shoes', color: 'Red', price: '$390', image: '/media/3e3f3.png' },
   { _id: 'garment-maison-top', type: 'garment', name: 'Maison Margiela top', designer: 'Maison Margiela', category: 'Clothing', slot: 'upper', color: 'White', price: '$540', image: '/media/f07b2.png' },
+  { _id: 'test-fern-ribbed-tee', type: 'garment', name: 'Green Cotton T-Shirt', designer: 'Mossline Studio', category: 'Clothing', slot: 'upper', color: 'Sage green', price: '$68', image: '/media/test-fern-ribbed-tee.svg' },
+  { _id: 'test-pistachio-cotton-tee', type: 'garment', name: 'Pistachio T-Shirt', designer: 'Verdant Form', category: 'Clothing', slot: 'upper', color: 'Pistachio green', price: '$54', image: '/media/test-pistachio-cotton-tee.svg' },
+  { _id: 'test-forest-pocket-tee', type: 'garment', name: 'Forest Green T-Shirt', designer: 'Fieldnote Goods', category: 'Clothing', slot: 'upper', color: 'Forest green', price: '$62', image: '/media/test-forest-pocket-tee.svg' },
   { _id: 'garment-statement-accessory', type: 'garment', name: 'Runway statement accessory', designer: 'The Archive', category: 'Accessories', slot: 'accessory', color: 'Black', price: '—', image: '/media/street-style-b.jpg' },
   { _id: 'desktop-sunday-blazer', type: 'garment', name: 'The Sunday blazer', designer: 'Studio Nicholson', category: 'Clothing', slot: 'upper', color: 'Warm stone', price: '$495', image: 'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=800&q=85' },
   { _id: 'desktop-everyday-knit', type: 'garment', name: 'Everyday knit', designer: 'Toteme', category: 'Clothing', slot: 'upper', color: 'Soft ivory', price: '$320', image: 'https://images.unsplash.com/photo-1576566588028-4147f3842f27?auto=format&fit=crop&w=800&q=85' },
@@ -39,6 +42,11 @@ export async function seedArchiveContent(): Promise<void> {
     { _id: item._id },
     { $setOnInsert: item },
     { upsert: true }
+  )));
+  const testShirts = content.filter(item => item._id.startsWith('test-'));
+  await Promise.all(testShirts.map(item => ArchiveContent.updateOne(
+    { _id: item._id },
+    { $set: item }
   )));
   const defaultSlots: Record<string, string> = {
     'garment-ivory-blazer': 'upper', 'garment-navy-trousers': 'lower', 'garment-strappy-sandal': 'shoes',

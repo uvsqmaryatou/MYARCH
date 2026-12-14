@@ -69,7 +69,7 @@ ng serve --host 0.0.0.0
 
 ### Virtual mirror
 
-The Angular app is the large-screen mirror. It opens at `/mirror`, waits for a phone selection, and displays the selected pieces over the webcam preview. Use **Clear current look** or the voice controls for mirror-native actions; **Save this look** adds the outfit to the shared archive. Camera and microphone permissions remain controlled by the browser. Face and pose landmarks are processed locally; the webcam stream is not uploaded or recorded. MediaPipe models are downloaded on first use. The webcam overlays are temporary 2D category previews, not exact garment-fit simulations.
+The Angular app is the large-screen mirror. It opens at `/mirror`, waits for a phone selection, and displays the selected pieces over the webcam preview. Use **Clear current look** or the voice controls for mirror-native actions; **Save this look** adds the outfit to the shared archive. Say “Mirror, recommend green T-shirts” to open matching recommendations; swipe right to preview them without changing your current look. While recommendations are open, say “Mirror, add the pistachio T-shirt” to jump to that recommendation, then swipe right to continue browsing. Say “Mirror, remove recommendations” to close the panel. Camera and microphone permissions remain controlled by the browser. Face and pose landmarks are processed locally; the webcam stream is not uploaded or recorded. MediaPipe models are downloaded on first use. The webcam overlays are temporary 2D category previews, not exact garment-fit simulations.
 
 For backend, inside *`backend`* folder:
 > Run backend:
