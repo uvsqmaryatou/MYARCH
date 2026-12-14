@@ -1,4 +1,4 @@
-<main class="try-on-page">
+<main class="try-on-page" [class.information-open]="informationPanelOpen">
   <header class="try-on-header">
     <span class="try-on-brand">THE ARCHIVE</span>
     <div class="try-on-heading">
@@ -60,15 +60,18 @@
         <div class="camera-placeholder" *ngIf="!cameraActive">
           <div class="camera-placeholder-icon" aria-hidden="true">◎</div>
           <p>Your live mirror.</p>
-          <span>The camera starts only after you grant permission.</span>
+          <span>{{ voiceSupported ? 'Camera and microphone access are requested together. Spoken commands may be processed by your browser service.' : 'The camera starts only after you grant permission.' }}</span>
           <button type="button" class="camera-start" [disabled]="cameraStarting" (click)="startCamera()">
-            {{ cameraStarting ? 'Starting…' : 'Enable camera' }}
+            {{ cameraStarting ? 'Starting…' : voiceSupported ? 'Enable camera & microphone' : 'Enable camera' }}
           </button>
         </div>
 
         <div class="camera-status" *ngIf="cameraActive">
           <span class="camera-status-dot"></span>
           {{ faceDetected || bodyDetected ? 'TRACKING ACTIVE' : 'SEARCHING FOR FACE / BODY' }}
+        </div>
+        <div class="camera-gesture-hint" *ngIf="cameraActive && recommendedArchiveItems.length > 0" aria-live="polite">
+          {{ gestureFeedback || (gestureHandDetected ? 'Hand detected — swipe right to try the next recommendation.' : 'Show your wrist in the camera, then swipe right.') }}
         </div>
       </div>
       <div class="mirror-feedback" aria-live="polite">
@@ -77,7 +80,7 @@
           <div>
             <strong>{{ itemName ? 'Virtual try-on' : 'Live tracking' }}</strong>
             <p>{{ statusMessage }}</p>
-            <p class="mirror-detection-feedback">{{ cameraActive ? (faceDetected ? 'Face detected' : 'Searching for face') + ' · ' + (bodyDetected ? 'Body detected' : 'Searching for body') : 'Enable camera to start face and body detection.' }}</p>
+            <p class="mirror-detection-feedback">{{ cameraActive ? (faceDetected ? 'Face detected' : 'Searching for face') + ' · ' + (bodyDetected ? 'Body detected' : 'Searching for body') : 'Enable the camera and microphone to start the mirror.' }}</p>
             <p class="mirror-guidance" *ngIf="cameraActive && !faceDetected && !bodyDetected">Stand in the center of the frame.</p>
           </div>
         </div>
@@ -86,7 +89,18 @@
       </div>
     </section>
 
-    <aside class="try-on-details">
+    <button
+      class="information-toggle"
+      type="button"
+      [attr.aria-expanded]="informationPanelOpen"
+      aria-controls="mirror-information"
+      [attr.aria-label]="informationPanelOpen ? 'Close mirror information' : 'Open mirror information'"
+      (click)="toggleInformationPanel()">
+      <span>{{ informationPanelOpen ? 'CLOSE' : 'INFO' }}</span>
+      <span aria-hidden="true">{{ informationPanelOpen ? '›' : '‹' }}</span>
+    </button>
+
+    <aside class="try-on-details" id="mirror-information" *ngIf="informationPanelOpen">
       <div class="item-preview" *ngIf="itemName && selectedItems.length === 0; else chooseItem">
         <p class="try-on-kicker">{{ selectedItems.length > 1 ? 'YOUR LOOK' : 'SELECTED ITEM' }}</p>
         <img *ngIf="itemImage" [src]="itemImage" [alt]="itemName">
@@ -123,6 +137,30 @@
         </article>
       </section>
 
+      <section class="mirror-archive" aria-label="My archive">
+        <div class="mirror-archive-heading">
+          <div><p class="try-on-kicker">MY ARCHIVE</p><strong>Saved and liked pieces</strong></div>
+          <span>{{ myArchiveItems.length }} pieces</span>
+        </div>
+        <p class="mirror-archive-hint">Add an archived piece to your look, or remove it from the current look.</p>
+        <div class="mirror-archive-list">
+          <button
+            class="mirror-archive-item"
+            [class.selected]="isArchiveItemSelected(item)"
+            type="button"
+            *ngFor="let item of myArchiveItems"
+            (click)="selectArchiveItem(item)">
+            <img [src]="item.image" [alt]="item.name">
+            <span class="mirror-archive-copy">
+              <strong>{{ item.name }}</strong>
+              <small>{{ item.designer }} · {{ item.category }}</small>
+            </span>
+            <span class="mirror-archive-action">{{ isArchiveItemSelected(item) ? 'REMOVE' : 'ADD' }}</span>
+          </button>
+          <p class="mirror-archive-empty" *ngIf="myArchiveItems.length === 0">Like or save pieces in My archive to find them here.</p>
+        </div>
+      </section>
+
       <section
         class="mirror-recommendations"
         [class.has-current-look]="selectedItems.length > 0"
@@ -131,9 +169,14 @@
         aria-label="Recommended pieces">
         <div class="mirror-recommendations-heading">
           <p class="try-on-kicker">RECOMMENDED PIECES</p>
-          <span>Choose an item to try it on</span>
+          <span>{{ cameraActive ? 'Swipe right to try the next piece, or choose one' : 'Enable the camera to swipe through recommendations' }}</span>
         </div>
-        <button class="mirror-recommendation-item" type="button" *ngFor="let item of recommendedArchiveItems" (click)="selectArchiveItem(item)">
+        <button
+          class="mirror-recommendation-item"
+          [class.is-active]="recommendationIndex === index"
+          type="button"
+          *ngFor="let item of recommendedArchiveItems; let index = index"
+          (click)="selectArchiveItem(item)">
           <img [src]="item.image" [alt]="item.name">
           <span><strong>{{ item.name }}</strong><small>{{ item.designer }} · {{ item.category }}<ng-container *ngIf="item.color"> · {{ item.color }}</ng-container></small></span>
           <i>TRY ON</i>
@@ -144,20 +187,14 @@
         <div class="voice-control-heading">
           <div>
             <p class="try-on-kicker">VOICE MIRROR</p>
-            <strong>{{ voiceListening ? 'Listening' : 'Talk to your mirror' }}</strong>
+            <strong>{{ voiceListening ? 'Listening' : voiceSupported ? 'Starts with the camera' : 'Unavailable in this browser' }}</strong>
           </div>
-          <button
-            type="button"
-            [disabled]="!voiceSupported"
-            (click)="toggleVoiceControl()">
-            {{ voiceListening ? 'Stop listening' : 'Start listening' }}
-          </button>
         </div>
         <p class="voice-status" aria-live="polite">{{ voiceStatus }}</p>
-        <p class="voice-examples">Try “add the Sunday blazer”, “remove the shoulder bag”, “turn on camera”, or “save this look”.</p>
+        <p class="voice-examples">Voice listening starts with the camera and stops with it. Start every spoken command with “mirror”, for example “mirror add the frames”, “mirror open the information”, or “mirror close the information”.</p>
         <p class="voice-question" *ngIf="voiceQuestion" aria-live="assertive">{{ voiceQuestion }}</p>
         <p class="voice-transcript" *ngIf="lastVoiceCommand">Heard: “{{ lastVoiceCommand }}”</p>
-        <p class="voice-privacy">Microphone access is required. Your browser’s speech service may process voice input online.</p>
+        <p class="voice-privacy">The microphone is active while the camera is on. Your browser’s speech service may process voice input online.</p>
       </section>
 
       <button

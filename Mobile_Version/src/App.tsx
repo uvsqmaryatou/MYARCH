@@ -34,8 +34,9 @@ const streetC = `${A}street-style-c.jpg`;
 type MirrorItem = { id: string; name: string; category: string; slot?: string; color: string; image: string; designer?: string; price?: string | number };
 type MirrorState = { source?: string; selectedItems: MirrorItem[]; cameraRequested?: boolean; launch?: boolean; updatedAt?: number; outfitIndex?: number };
 type ArchiveEntity = { id: string; type: string; name: string; image: string; [key: string]: any };
-type ArchiveUserState = { likedIds: string[]; savedItemIds: string[]; wardrobeItemIds: string[]; savedLooks: any[] };
-const emptyUserState: ArchiveUserState = { likedIds: [], savedItemIds: [], wardrobeItemIds: [], savedLooks: [] };
+type ArchiveBoard = { id: string; name: string; itemIds: string[] };
+type ArchiveUserState = { likedIds: string[]; savedItemIds: string[]; wardrobeItemIds: string[]; savedLooks: any[]; boards: ArchiveBoard[] };
+const emptyUserState: ArchiveUserState = { likedIds: [], savedItemIds: [], wardrobeItemIds: [], savedLooks: [], boards: [] };
 
 const SearchContext = createContext({
   query: "",
@@ -379,12 +380,62 @@ function Collections({ go, notify, designers, looks, selectLook }: { go: (page: 
   );
 }
 
-function Archive({ go, notify, content, userState }: { go: (page: Page) => void; notify: (s: string) => void; content: ArchiveEntity[]; userState: ArchiveUserState }) {
+function Archive({ go, notify, content, userState, saveBoards }: { go: (page: Page) => void; notify: (s: string) => void; content: ArchiveEntity[]; userState: ArchiveUserState; saveBoards: (boards: ArchiveBoard[]) => Promise<void> }) {
   const [tab, setTab] = useState("PERSONAL");
   const [query, setQuery] = useState("");
+  const [boardName, setBoardName] = useState("");
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [showBoardPicker, setShowBoardPicker] = useState(false);
+  const [boardSearch, setBoardSearch] = useState("");
   const savedItems = content.filter(item => userState.savedItemIds.includes(item.id) || userState.wardrobeItemIds.includes(item.id));
   const likedItems = content.filter(item => userState.likedIds.includes(item.id));
   const visible = useMemo(() => (tab === "PERSONAL" ? savedItems : tab === "BRANDS" ? content.filter(item => item.type === "designer") : content.filter(item => item.type === "collection" || item.type === "look")).filter(item => item.name.toLowerCase().includes(query.toLowerCase())), [tab, savedItems, content, query]);
+  const activeBoard = userState.boards.find(board => board.id === activeBoardId);
+  const boardItems = activeBoard ? content.filter(item => activeBoard.itemIds.includes(item.id)) : [];
+  const availableBoardItems = activeBoard
+    ? content.filter(item =>
+      !activeBoard.itemIds.includes(item.id)
+      && `${item.name} ${item.type} ${item.designer || ""}`.toLowerCase().includes(boardSearch.toLowerCase())
+    )
+    : [];
+  const createBoard = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = boardName.trim();
+    if (!name) return;
+    const id = window.crypto?.randomUUID?.() || `board-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await saveBoards([...userState.boards, { id, name, itemIds: [] }]);
+      setBoardName("");
+      setActiveBoardId(id);
+      notify(`Created "${name}"`);
+    } catch {
+      notify("Could not save your board. Check the backend connection.");
+    }
+  };
+  const addItemToBoard = async (itemId: string) => {
+    if (!activeBoard) return;
+    const boards = userState.boards.map(board => board.id === activeBoard.id
+      ? { ...board, itemIds: [...new Set([...board.itemIds, itemId])] }
+      : board);
+    try {
+      await saveBoards(boards);
+      notify("Added to board");
+    } catch {
+      notify("Could not update this board. Check the backend connection.");
+    }
+  };
+  const removeItemFromBoard = async (itemId: string) => {
+    if (!activeBoard) return;
+    const boards = userState.boards.map(board => board.id === activeBoard.id
+      ? { ...board, itemIds: board.itemIds.filter(id => id !== itemId) }
+      : board);
+    try {
+      await saveBoards(boards);
+      notify("Removed from board");
+    } catch {
+      notify("Could not update this board. Check the backend connection.");
+    }
+  };
   return (
     <PageShell go={go}>
       <section className="content-page archive">
@@ -404,29 +455,113 @@ function Archive({ go, notify, content, userState }: { go: (page: Page) => void;
           {["PERSONAL", "BRANDS", "COLLECTIONS"].map((item) => (
             <button
               className={tab === item ? "active" : ""}
-              onClick={() => setTab(item)}
+              onClick={() => { setTab(item); setActiveBoardId(null); setShowBoardPicker(false); }}
               key={item}
             >
               {item}
             </button>
           ))}
         </div>
-        <div className="section-row">
-          <h2>{tab === "PERSONAL" ? "SAVED PIECES & OUTFITS" : tab === "BRANDS" ? "DESIGNERS" : "COLLECTIONS"}</h2>
-          <span>{visible.length} items</span>
-        </div>
-        <div className="group-grid">
-          {visible.map((item) => (
-            <button className="group-card" onClick={() => item.type === "garment" ? go("wardrobe") : go("mirror")} key={item.id}>
-              <img src={item.image} alt="" />
-              <strong>{item.name}</strong>
-              <span>{item.designer || item.type}</span>
-            </button>
-          ))}
-          {tab === "PERSONAL" && userState.savedLooks.map((look: any) => <button className="group-card" onClick={() => go("mirror")} key={look.key}><img src={look.image} alt="" /><strong>{look.title}</strong><span>Saved outfit</span></button>)}
-        </div>
-        {tab === "PERSONAL" && <div className="section-row"><h2>LIKED</h2><span>{likedItems.length} pieces</span></div>}
-        {tab === "PERSONAL" && <div className="group-grid">{likedItems.map(item => <article className="group-card" key={`liked-${item.id}`}><img src={item.image} alt="" /><strong>{item.name}</strong><span>Liked</span></article>)}</div>}
+        {tab === "PERSONAL" && activeBoard ? (
+          <section className="archive-board-detail">
+            <div className="section-row board-detail-heading">
+              <div><button type="button" onClick={() => setActiveBoardId(null)}>← MY BOARDS</button><h2>{activeBoard.name}</h2><span>{boardItems.length} items</span></div>
+              <button type="button" onClick={() => { setBoardSearch(""); setShowBoardPicker(true); }}>+ ADD ITEMS</button>
+            </div>
+            <div className="group-grid">
+              {boardItems.map(item => (
+                <article className="group-card board-item-card" key={item.id}>
+                  <img src={item.image} alt="" />
+                  <strong>{item.name}</strong>
+                  <span>{item.designer || item.type}</span>
+                  <button type="button" onClick={() => void removeItemFromBoard(item.id)}>REMOVE</button>
+                </article>
+              ))}
+            </div>
+            {boardItems.length === 0 && <p className="empty-state">This board is empty. Add pieces, looks, or collections to get started.</p>}
+          </section>
+        ) : (
+          <>
+            {tab === "PERSONAL" && (
+              <>
+                <div className="section-row"><h2>YOUR BOARDS</h2><span>{userState.boards.length} boards</span></div>
+                <form className="board-create-form" onSubmit={createBoard}>
+                  <input value={boardName} onChange={event => setBoardName(event.target.value)} maxLength={60} placeholder="Name your new board" aria-label="New board name" />
+                  <button type="submit" disabled={!boardName.trim()}>CREATE BOARD</button>
+                </form>
+                {userState.boards.length > 0 && (
+                  <div className="archive-board-grid">
+                    {userState.boards.map(board => {
+                      const cover = content.find(item => board.itemIds.includes(item.id));
+                      return (
+                        <button className="archive-board-card" type="button" onClick={() => setActiveBoardId(board.id)} key={board.id}>
+                          {cover ? <img src={cover.image} alt="" /> : <span className="archive-board-empty-cover">YOUR BOARD</span>}
+                          <strong>{board.name}</strong>
+                          <span>{board.itemIds.length} items</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="section-row"><h2>SAVED PIECES & OUTFITS</h2><span>{visible.length + userState.savedLooks.length} items</span></div>
+                <div className="group-grid">
+                  {visible.map((item) => (
+                    <button className="group-card" onClick={() => item.type === "garment" ? go("wardrobe") : go("mirror")} key={item.id}>
+                      <img src={item.image} alt="" />
+                      <strong>{item.name}</strong>
+                      <span>{item.designer || item.type}</span>
+                    </button>
+                  ))}
+                  {userState.savedLooks.map((look: any) => <button className="group-card" onClick={() => go("mirror")} key={look.key}><img src={look.image} alt="" /><strong>{look.title}</strong><span>Saved outfit</span></button>)}
+                </div>
+                <div className="section-row"><h2>LIKED</h2><span>{likedItems.length} pieces</span></div>
+                <div className="group-grid">{likedItems.map(item => <article className="group-card" key={`liked-${item.id}`}><img src={item.image} alt="" /><strong>{item.name}</strong><span>Liked</span></article>)}</div>
+              </>
+            )}
+            {tab !== "PERSONAL" && (
+              <>
+                <div className="section-row">
+                  <h2>{tab === "BRANDS" ? "DESIGNERS" : "COLLECTIONS"}</h2>
+                  <span>{visible.length} items</span>
+                </div>
+                <div className="group-grid">
+                  {visible.map((item) => (
+                    <button className="group-card" onClick={() => item.type === "garment" ? go("wardrobe") : go("mirror")} key={item.id}>
+                      <img src={item.image} alt="" />
+                      <strong>{item.name}</strong>
+                      <span>{item.designer || item.type}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </>
+        )}
+        {showBoardPicker && activeBoard && (
+          <div className="board-picker-overlay">
+            <section className="board-picker" role="dialog" aria-modal="true" aria-label={`Add items to ${activeBoard.name}`}>
+              <div className="board-picker-header">
+                <div><span>ADD TO BOARD</span><strong>{activeBoard.name}</strong></div>
+                <button type="button" onClick={() => setShowBoardPicker(false)} aria-label="Close board item picker">×</button>
+              </div>
+              <label className="search">
+                <span>⌕</span>
+                <input value={boardSearch} onChange={event => setBoardSearch(event.target.value)} placeholder="Search anything in The Archive" aria-label="Search items to add" />
+              </label>
+              <div className="board-picker-grid">
+                {availableBoardItems.map(item => (
+                  <article className="board-picker-item" key={item.id}>
+                    <img src={item.image} alt="" />
+                    <strong>{item.name}</strong>
+                    <span>{item.designer || item.type}</span>
+                    <button type="button" onClick={() => void addItemToBoard(item.id)}>ADD</button>
+                  </article>
+                ))}
+              </div>
+              {availableBoardItems.length === 0 && <p className="empty-state">No matching items to add.</p>}
+            </section>
+          </div>
+        )}
       </section>
     </PageShell>
   );
@@ -493,17 +628,25 @@ function Mirror({ go, notify, mirrorState, publishMirrorState, sendMirrorCommand
   const [piecePickerOpen, setPiecePickerOpen] = useState(true);
   const [listening, setListening] = useState(false);
   const [voiceMessage, setVoiceMessage] = useState("Voice control is off.");
+  const [lastVoiceTranscript, setLastVoiceTranscript] = useState("");
   const [commandText, setCommandText] = useState("");
   const [mirrorPreviewOpen, setMirrorPreviewOpen] = useState(false);
   const [serverAddress, setServerAddress] = useState(serverUrl);
   const recognitionRef = useRef<any>(null);
   const commandInputRef = useRef<HTMLInputElement>(null);
+  const listeningRef = useRef(false);
+  const wakeWordExpiresAt = useRef(0);
   const selectedOutfit = outfits[outfit] || outfits[0];
   const syncedItems = mirrorState.selectedItems || [];
   useEffect(() => {
     if (!mirrorState.updatedAt) return;
     if (mirrorState.outfitIndex !== undefined) setOutfit(mirrorState.outfitIndex);
   }, [mirrorState.updatedAt]);
+  useEffect(() => () => {
+    listeningRef.current = false;
+    wakeWordExpiresAt.current = 0;
+    recognitionRef.current?.stop();
+  }, []);
   const asMobileItem = (index: number): MirrorItem => { const piece = allPieces[index]; return { id: piece.id, name: piece.name, category: String(piece.category || "clothing").toLowerCase(), slot: piece.slot, color: piece.color || "", image: piece.image, designer: piece.designer || "", price: piece.price }; };
   const publishSelectedItems = (items: MirrorItem[], nextOutfit = outfit, launch = true) => {
     publishMirrorState({ ...mirrorState, source: "mobile", selectedItems: items, cameraRequested: launch, launch, outfitIndex: nextOutfit });
@@ -521,6 +664,21 @@ function Mirror({ go, notify, mirrorState, publishMirrorState, sendMirrorCommand
     publishSelectedItems(syncedItems.filter((selected) => selected.id !== item.id));
   };
 
+  const getCommandAfterWakeWord = (text: string): string | null => {
+    const normalized = text.toLowerCase().replace(/[.,!?;:]/g, " ").replace(/\s+/g, " ").trim();
+    const match = normalized.match(/\b(?:hey )?(?:mirror|mira|miroir|mirroir|miror)\b(?: (.*))?/);
+    if (match) {
+      const command = (match[1] || "").trim();
+      if (command) wakeWordExpiresAt.current = 0;
+      return command;
+    }
+    if (Date.now() <= wakeWordExpiresAt.current) {
+      wakeWordExpiresAt.current = 0;
+      return text.trim();
+    }
+    return null;
+  };
+
   const startVoice = () => {
     if (!connected) { setVoiceMessage("Connect to the shared backend first."); return; }
     if (!window.isSecureContext) {
@@ -531,22 +689,55 @@ function Mirror({ go, notify, mirrorState, publishMirrorState, sendMirrorCommand
     const Speech = (window as Window & { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any }).SpeechRecognition
       ?? (window as Window & { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
     if (!Speech) { setVoiceMessage("Voice recognition is not supported in this browser."); return; }
-    if (listening) { setListening(false); setVoiceMessage("Voice control stopped."); return; }
+    if (listening) { listeningRef.current = false; recognitionRef.current?.stop(); setListening(false); wakeWordExpiresAt.current = 0; setVoiceMessage("Voice control stopped."); return; }
     const recognition = new Speech();
-    recognition.lang = navigator.language.toLowerCase().startsWith("fr") ? "fr-FR" : "en-US";
+    recognition.lang = "en-US";
     recognition.continuous = true;
     recognition.onresult = (event: any) => {
-      const text = event.results[event.results.length - 1]?.[0]?.transcript?.trim();
-      if (text) { sendMirrorCommand(text); setVoiceMessage(`Sent to desktop: “${text}”`); }
+      const firstChangedResult = Number.isInteger(event.resultIndex)
+        ? event.resultIndex
+        : Math.max(0, event.results.length - 1);
+      for (let index = firstChangedResult; index < event.results.length; index += 1) {
+        const text = event.results[index]?.[0]?.transcript?.trim();
+        if (!text) continue;
+        setLastVoiceTranscript(text);
+        const command = getCommandAfterWakeWord(text);
+        if (command === null) { setVoiceMessage(`Heard “${text}”. Start with “mirror”, for example “mirror add the frames”.`); continue; }
+        if (!command) { wakeWordExpiresAt.current = Date.now() + 5000; setVoiceMessage("Wake word heard. Say your command now."); continue; }
+        wakeWordExpiresAt.current = 0;
+        sendMirrorCommand(command);
+        setVoiceMessage(`Sent to desktop: “${command}”`);
+      }
     };
-    recognition.onerror = () => { setListening(false); setVoiceMessage("Could not access voice recognition. Check microphone permission."); };
-    recognition.onend = () => setListening(false);
+    recognition.onerror = (event: any) => {
+      if (event.error === "no-speech" && listeningRef.current) { setVoiceMessage("I did not hear a command. Start with “mirror” when ready."); return; }
+      listeningRef.current = false;
+      setListening(false);
+      setVoiceMessage("Could not access voice recognition. Check microphone permission.");
+    };
+    recognition.onend = () => {
+      if (!listeningRef.current) { setListening(false); return; }
+      window.setTimeout(() => {
+        if (!listeningRef.current) return;
+        try {
+          recognition.start();
+          setListening(true);
+          setVoiceMessage("Listening in English. Start each command with “mirror”.");
+        } catch {
+          listeningRef.current = false;
+          setListening(false);
+          setVoiceMessage("Voice recognition stopped. Start it again to continue.");
+        }
+      }, 250);
+    };
     recognitionRef.current = recognition;
     try {
+      listeningRef.current = true;
       recognition.start();
       setListening(true);
-      setVoiceMessage("Listening. Try “turn on camera” or “add the ivory blazer”.");
+      setVoiceMessage("Listening in English. Start each command with “mirror”.");
     } catch {
+      listeningRef.current = false;
       setListening(false);
       setVoiceMessage("Could not start the microphone. Use your phone keyboard’s microphone in the command box below.");
     }
@@ -557,8 +748,11 @@ function Mirror({ go, notify, mirrorState, publishMirrorState, sendMirrorCommand
     const text = commandText.trim();
     if (!text) return;
     if (!connected) { setVoiceMessage("Connect to the shared backend first."); return; }
-    sendMirrorCommand(text);
-    setVoiceMessage(`Command sent to mirror: “${text}”`);
+    const command = getCommandAfterWakeWord(text);
+    if (command === null) { setVoiceMessage("Start each command with “mirror”, for example “mirror add the frames”."); return; }
+    if (!command) { setVoiceMessage("Add a command after the wake word “mirror”."); return; }
+    sendMirrorCommand(command);
+    setVoiceMessage(`Command sent to mirror: “${command}”`);
     setCommandText("");
   };
 
@@ -592,9 +786,10 @@ function Mirror({ go, notify, mirrorState, publishMirrorState, sendMirrorCommand
           <button disabled={!connected} onClick={() => publishSelectedItems([], outfit, false)}>RESET LOOK</button>
         </div>
         <p className="empty-state" aria-live="polite">{voiceMessage}</p>
+        {lastVoiceTranscript && <p className="empty-state">Heard: “{lastVoiceTranscript}”</p>}
         <form className="mirror-command-entry" onSubmit={submitVoiceCommand}>
-          <label htmlFor="mirror-voice-command">Speak with your keyboard microphone or type a command</label>
-          <div><input ref={commandInputRef} id="mirror-voice-command" value={commandText} onChange={event => setCommandText(event.target.value)} placeholder="Add the Sunday blazer…" /><button type="submit" disabled={!connected || !commandText.trim()}>SEND</button></div>
+          <label htmlFor="mirror-voice-command">Start a spoken or typed command with “mirror”</label>
+          <div><input ref={commandInputRef} id="mirror-voice-command" value={commandText} onChange={event => setCommandText(event.target.value)} placeholder="Mirror, add the Sunday blazer…" /><button type="submit" disabled={!connected || !commandText.trim()}>SEND</button></div>
         </form>
         <button className="mirror-phone-preview-button" onClick={() => setMirrorPreviewOpen(true)}>PREVIEW MIRROR ON THIS PHONE</button>
         <div className="mirror-stage">
@@ -932,12 +1127,18 @@ export default function App() {
   const publishMirrorState = (state: MirrorState) => socket?.emit("client:event", { event: "mirror:state:update", data: state });
   const sendMirrorCommand = (text: string) => socket?.emit("client:event", { event: "mirror:command", data: { text } });
   const updateArchiveState = async (next: ArchiveUserState) => {
+    const previous = archiveState;
     setArchiveState(next);
-    const response = await fetch(`${serverUrl}/api/archive/state/${encodeURIComponent(userId)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) });
-    if (!response.ok) throw new Error("Could not update the shared archive.");
-    const saved = await response.json();
-    setArchiveState({ ...emptyUserState, ...saved });
-    socket?.emit("client:event", { event: "archive:state:update", data: { userId, state: saved } });
+    try {
+      const response = await fetch(`${serverUrl}/api/archive/state/${encodeURIComponent(userId)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(next) });
+      if (!response.ok) throw new Error("Could not update the shared archive.");
+      const saved = await response.json();
+      setArchiveState({ ...emptyUserState, ...saved });
+      socket?.emit("client:event", { event: "archive:state:update", data: { userId, state: saved } });
+    } catch (error) {
+      setArchiveState(current => current === next ? previous : current);
+      throw error;
+    }
   };
   const toggleArchiveList = (field: "likedIds" | "savedItemIds" | "wardrobeItemIds", id: string) => {
     const current = archiveState[field];
@@ -1008,7 +1209,7 @@ export default function App() {
           {page === "recommended" && <Recommended {...props} pieces={garments} userState={archiveState} toggleLike={(id) => toggleArchiveList("likedIds", id)} selectGarment={selectGarment} />}
           {page === "fashion" && <FashionWeek go={go} fashionLooks={looks} selectLook={selectLook} />}
           {page === "collections" && <Collections {...props} designers={designers} looks={looks} selectLook={selectLook} />}
-          {page === "archive" && <Archive {...props} content={content} userState={archiveState} />}
+          {page === "archive" && <Archive {...props} content={content} userState={archiveState} saveBoards={async (boards) => updateArchiveState({ ...archiveState, boards })} />}
           {page === "look" && <Look {...props} look={looks[0]} garments={garments} selectLook={selectLook} saveItem={saveItem} />}
           {page === "mirror" && <Mirror {...props} mirrorState={mirrorState} publishMirrorState={publishMirrorState} sendMirrorCommand={sendMirrorCommand} connected={connected} serverUrl={serverUrl} setServerUrl={setServerUrl} looks={looks} garments={garments} selectLook={selectLook} saveCurrentLook={saveCurrentLook} />}
           {page === "scan" && <Scan go={go} garments={garments} addToWardrobe={addToWardrobe} />}

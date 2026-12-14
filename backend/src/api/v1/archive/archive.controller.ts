@@ -6,6 +6,42 @@ const asyncRoute = (handler: RequestHandler): RequestHandler => (req, res, next)
   Promise.resolve(handler(req, res, next)).catch(next);
 };
 
+interface ArchiveBoardUpdate {
+  id: string;
+  name: string;
+  itemIds: string[];
+}
+
+const normalizeBoards = (value: unknown): ArchiveBoardUpdate[] | null => {
+  if (!Array.isArray(value)) return null;
+  const ids = new Set<string>();
+  const boards: ArchiveBoardUpdate[] = [];
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+    const board = candidate as Record<string, unknown>;
+    if (
+      typeof board.id !== 'string'
+      || !board.id.trim()
+      || board.id.length > 120
+      || ids.has(board.id)
+      || typeof board.name !== 'string'
+      || !board.name.trim()
+      || board.name.trim().length > 60
+      || !Array.isArray(board.itemIds)
+      || board.itemIds.some(itemId => typeof itemId !== 'string')
+    ) {
+      return null;
+    }
+    ids.add(board.id);
+    boards.push({
+      id: board.id,
+      name: board.name.trim(),
+      itemIds: [...new Set(board.itemIds as string[])],
+    });
+  }
+  return boards;
+};
+
 export class ArchiveController {
   applyRoutes(): Router {
     const router = Router();
@@ -28,13 +64,18 @@ export class ArchiveController {
 
   private getState = async (req: Request, res: Response) => {
     const state = await UserArchive.findById(req.params.userId || 'default').lean();
-    return res.json(state || { _id: req.params.userId || 'default', likedIds: [], savedItemIds: [], wardrobeItemIds: [], savedLooks: [] });
+    return res.json(state || { _id: req.params.userId || 'default', likedIds: [], savedItemIds: [], wardrobeItemIds: [], savedLooks: [], boards: [] });
   };
 
   private updateState = async (req: Request, res: Response) => {
-    const updates: Record<string, string[]> = {};
+    const updates: Record<string, unknown> = {};
     for (const key of ['likedIds', 'savedItemIds', 'wardrobeItemIds']) {
       if (Array.isArray(req.body?.[key])) updates[key] = [...new Set((req.body[key] as unknown[]).filter((id): id is string => typeof id === 'string'))];
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body || {}, 'boards')) {
+      const boards = normalizeBoards(req.body.boards);
+      if (!boards) return res.status(400).json({ message: 'Boards must have unique IDs, names, and item ID lists.' });
+      updates.boards = boards;
     }
     if (!Object.keys(updates).length) return res.status(400).json({ message: 'No valid archive state fields provided.' });
     const state = await UserArchive.findByIdAndUpdate(

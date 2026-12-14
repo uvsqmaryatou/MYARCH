@@ -19,6 +19,13 @@ interface Lens {
   ry: number;
 }
 
+interface SwipeGestureTrack {
+  startX: number;
+  startY: number;
+  lastX: number;
+  startedAt: number;
+}
+
 interface BagShape {
   x: number;
   y: number;
@@ -46,6 +53,7 @@ type SpeechRecognitionResultLike = ArrayLike<SpeechRecognitionAlternativeLike>;
 
 interface SpeechRecognitionEventLike extends Event {
   results: ArrayLike<SpeechRecognitionResultLike>;
+  resultIndex: number;
 }
 
 interface SpeechRecognitionErrorEventLike extends Event {
@@ -83,6 +91,9 @@ const FACE_MODEL_URL =
 const POSE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm';
+const SWIPE_DISTANCE = 0.13;
+const SWIPE_MAX_DURATION = 1600;
+const SWIPE_COOLDOWN = 1400;
 
 @Component({
   selector: 'app-try-on',
@@ -105,13 +116,18 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   bodyDetected = false;
   saved = false;
   private likedItemIds = new Set<string>();
+  private archiveItemIds = new Set<string>();
   voiceSupported = false;
   voiceListening = false;
-  voiceStatus = 'Voice control is off.';
+  voiceStatus = 'Voice control starts when you enable the camera and microphone.';
   mirrorConnected = false;
   voiceQuestion: string | null = null;
   lastVoiceCommand = '';
-  statusMessage = 'Allow camera access to start your try-on.';
+  informationPanelOpen = false;
+  gestureFeedback = '';
+  gestureHandDetected = false;
+  recommendationIndex = -1;
+  statusMessage = 'Enable the camera and microphone to start your try-on.';
   errorMessage = '';
   faceLandmarks: NormalizedLandmark[] = [];
   poseLandmarks: NormalizedLandmark[] = [];
@@ -127,13 +143,21 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private lastDetectionTime = 0;
   private destroyed = false;
   private querySubscription?: Subscription;
+  private archiveRefreshSubscription?: Subscription;
   private speechRecognition: SpeechRecognitionLike | null = null;
+  private voiceRestartTimer: number | null = null;
   private initialVoiceCommand = '';
   private pendingVoiceQuestion: VoiceQuestion | null = null;
+  private pendingArchiveVoiceCommand: string | null = null;
+  private wakeWordExpiresAt = 0;
   private archiveItems: WardrobeItem[] = [];
+  private archiveItemsLoaded = false;
   private savedLookKeys = new Set<string>();
   private suggestionItems: WardrobeItem[] = [];
   private suggestionIndex = -1;
+  private swipeGestureTracks = new Map<number, SwipeGestureTrack>();
+  private lastRecommendationSwipeAt = 0;
+  private gestureFeedbackTimer: number | null = null;
 
   constructor(
     private route: ActivatedRoute,
@@ -166,6 +190,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.voiceSupported = this.getSpeechRecognitionConstructor() !== null;
     if (!this.voiceSupported) {
       this.voiceStatus = 'Voice recognition is not supported in this browser. Try Chrome or Edge.';
+      this.statusMessage = 'Allow camera access to start your try-on.';
     }
     this.refreshArchiveItems();
     this.sockets.subscribe('mirror:state', (state: any) => {
@@ -215,8 +240,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   ngOnDestroy(): void {
     this.destroyed = true;
     this.querySubscription?.unsubscribe();
-    if (this.voiceListening) {
-      this.speechRecognition?.stop();
+    this.archiveRefreshSubscription?.unsubscribe();
+    if (this.voiceListening) this.stopVoiceControl();
+    if (this.voiceRestartTimer !== null) {
+      window.clearTimeout(this.voiceRestartTimer);
+      this.voiceRestartTimer = null;
     }
     window.speechSynthesis?.cancel();
     this.stopCamera();
@@ -289,6 +317,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       .subscribe({
         next: state => this.zone.run(() => {
           this.likedItemIds = new Set((state?.likedIds || []).map((id: unknown) => String(id)));
+          this.archiveItemIds = new Set([
+            ...(state?.likedIds || []),
+            ...(state?.savedItemIds || []),
+            ...(state?.wardrobeItemIds || [])
+          ].map((id: unknown) => String(id)));
+          this.archiveItems = this.archiveItems.map(archiveItem => ({
+            ...archiveItem,
+            saved: this.archiveItemIds.has(String(archiveItem.id))
+          }));
           this.sockets.publish('archive:state:update', { userId, state });
           this.statusMessage = active ? `${item.name} added to your archive.` : `${item.name} removed from your liked archive.`;
           this.voiceStatus = active ? `${item.name} added to your archive.` : `${item.name} removed from your archive.`;
@@ -480,13 +517,13 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     };
   }
 
-  get savedArchiveItems(): WardrobeItem[] {
-    return this.archiveItems.filter(item => item.saved);
+  get myArchiveItems(): WardrobeItem[] {
+    return this.archiveItems.filter(item => this.archiveItemIds.has(String(item.id)));
   }
 
   get recommendedArchiveItems(): WardrobeItem[] {
     return [...this.archiveItems]
-      .sort((left, right) => Number(right.saved) - Number(left.saved))
+      .filter(item => !this.archiveItemIds.has(String(item.id)))
       .slice(0, 5);
   }
 
@@ -503,6 +540,12 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.voiceQuestion = null;
     this.suggestionItems = [];
     this.suggestionIndex = -1;
+    const recommendationIndex = this.recommendedArchiveItems.findIndex(
+      recommendation => String(recommendation.id) === String(item.id)
+    );
+    if (recommendationIndex >= 0) {
+      this.recommendationIndex = recommendationIndex;
+    }
     if (this.isArchiveItemSelected(item)) {
       this.removeItemFromLook(String(item.id));
       this.statusMessage = `Removed ${item.name} from your look.`;
@@ -535,7 +578,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
       if (!this.mediaStream) {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
+          audio: this.voiceSupported,
           video: {
             facingMode: 'user',
             width: { ideal: 1280 },
@@ -546,6 +589,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
           stream.getTracks().forEach(track => track.stop());
           this.cameraStarting = false;
           return;
+        }
+        if (this.voiceSupported) {
+          // SpeechRecognition captures audio separately; this track only obtains microphone permission.
+          stream.getAudioTracks().forEach(track => track.stop());
         }
         this.mediaStream = stream;
       }
@@ -566,6 +613,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.videoHeight = video.videoHeight;
       this.cameraActive = true;
       this.publishMirrorState(true);
+      this.startVoiceControl();
       this.statusMessage = 'Loading face and body tracking…';
       await this.initializeLandmarkers();
       if (this.destroyed || this.cameraStopRequested) {
@@ -580,7 +628,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         ? 'Face the camera; the try-on follows your movements.'
         : 'Choose an item from your archive to preview it.';
       if (this.voiceListening) {
-        this.voiceStatus = 'Camera is on.';
+        this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
       }
       this.cameraStarting = false;
       this.zone.runOutsideAngular(() => this.detectFrame());
@@ -588,14 +636,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.cameraStarting = false;
       this.errorMessage = this.describeCameraError(error);
       this.statusMessage = 'The camera could not start.';
-      if (this.voiceListening) {
+      if (this.voiceSupported) {
         this.voiceStatus = this.errorMessage;
-        this.speak(this.voiceStatus);
+        if (this.voiceListening) this.speak(this.voiceStatus);
       }
     }
   }
 
   stopCamera(): void {
+    if (this.voiceListening) this.stopVoiceControl();
     this.cameraStopRequested = true;
     this.cameraStarting = false;
     this.cameraActive = false;
@@ -611,20 +660,26 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
     this.faceLandmarks = [];
     this.poseLandmarks = [];
+    this.swipeGestureTracks.clear();
+    this.lastRecommendationSwipeAt = 0;
+    this.gestureHandDetected = false;
     this.faceDetected = false;
     this.bodyDetected = false;
+    if (this.gestureFeedbackTimer !== null) {
+      window.clearTimeout(this.gestureFeedbackTimer);
+      this.gestureFeedbackTimer = null;
+    }
+    this.gestureFeedback = '';
     this.statusMessage = 'Camera stopped.';
     this.publishMirrorState(false);
   }
 
-  toggleVoiceControl(): void {
+  private startVoiceControl(): void {
     if (!this.voiceSupported) {
       this.voiceStatus = 'Voice recognition is not supported in this browser. Try Chrome or Edge.';
       return;
     }
-
     if (this.voiceListening) {
-      this.stopVoiceControl();
       return;
     }
 
@@ -638,12 +693,18 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     try {
-      this.speechRecognition.start();
       this.voiceListening = true;
-      this.voiceStatus = 'Listening. Try “turn on camera” or “suggest green T-shirts”.';
+      this.speechRecognition.start();
+      this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
     } catch (error) {
+      this.voiceListening = false;
+      this.mediaStream?.getAudioTracks().forEach(track => track.stop());
       this.voiceStatus = `Could not start voice recognition: ${this.describeError(error)}`;
     }
+  }
+
+  toggleInformationPanel(): void {
+    this.informationPanelOpen = !this.informationPanelOpen;
   }
 
   saveLook(): void {
@@ -699,26 +760,48 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     const recognition = new Recognition();
-    recognition.lang = navigator.language.toLowerCase().startsWith('fr') ? 'fr-FR' : 'en-US';
+    recognition.lang = 'en-US';
     recognition.continuous = true;
     recognition.interimResults = false;
     recognition.onresult = event => {
-      const result = event.results[event.results.length - 1];
-      const transcript = result?.[0]?.transcript.trim();
-      if (transcript) {
-        this.zone.run(() => this.handleVoiceCommand(transcript));
+      const firstChangedResult = Number.isInteger(event.resultIndex)
+        ? event.resultIndex
+        : Math.max(0, event.results.length - 1);
+      for (let index = firstChangedResult; index < event.results.length; index += 1) {
+        const transcript = event.results[index]?.[0]?.transcript.trim();
+        if (transcript) {
+          this.zone.run(() => this.handleRecognizedVoice(transcript));
+        }
       }
     };
     recognition.onerror = event => {
       this.zone.run(() => {
+        if (event.error === 'no-speech' && this.voiceListening) {
+          this.voiceStatus = 'I did not hear a command. Start with “mirror” when ready.';
+          return;
+        }
         this.voiceListening = false;
         this.voiceStatus = this.describeVoiceError(event.error);
       });
     };
     recognition.onend = () => {
       this.zone.run(() => {
+        if (this.voiceListening && !this.destroyed) {
+          this.voiceRestartTimer = window.setTimeout(() => {
+            this.voiceRestartTimer = null;
+            if (!this.voiceListening || this.destroyed) return;
+            try {
+              recognition.start();
+              this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
+            } catch (error) {
+              this.voiceListening = false;
+              this.voiceStatus = `Could not continue voice recognition: ${this.describeError(error)}`;
+            }
+          }, 250);
+          return;
+        }
         this.voiceListening = false;
-        if (this.voiceStatus.startsWith('Listening.')) {
+        if (this.voiceStatus.startsWith('Listening')) {
           this.voiceStatus = 'Voice control stopped.';
         }
       });
@@ -731,12 +814,42 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.speechRecognition?.stop();
     }
     this.voiceListening = false;
+    this.wakeWordExpiresAt = 0;
+    if (this.voiceRestartTimer !== null) {
+      window.clearTimeout(this.voiceRestartTimer);
+      this.voiceRestartTimer = null;
+    }
     this.voiceStatus = 'Voice control stopped.';
     window.speechSynthesis?.cancel();
   }
 
-  private handleVoiceCommand(transcript: string): void {
+  private handleRecognizedVoice(transcript: string): void {
     this.lastVoiceCommand = transcript;
+    const wakeWordMatch = this.normalizeVoiceText(transcript)
+      .match(/\b(?:hey\s+)?(?:mirror|mira|miroir|mirroir|miror)\b(?:\s+(.*))?/);
+    if (wakeWordMatch) {
+      const command = (wakeWordMatch[1] || '').trim();
+      if (!command) {
+        this.wakeWordExpiresAt = Date.now() + 5000;
+        this.voiceStatus = 'Wake word heard. Say your command now.';
+        return;
+      }
+      this.wakeWordExpiresAt = 0;
+      this.handleVoiceCommand(command, transcript);
+      return;
+    }
+
+    if (Date.now() <= this.wakeWordExpiresAt) {
+      this.wakeWordExpiresAt = 0;
+      this.handleVoiceCommand(transcript, transcript);
+      return;
+    }
+
+    this.voiceStatus = `I heard “${transcript}”. Start with the wake word “mirror”, for example “mirror add the frames”.`;
+  }
+
+  private handleVoiceCommand(transcript: string, heardTranscript = transcript): void {
+    this.lastVoiceCommand = heardTranscript;
     const command = this.toEnglishVoiceCommand(this.normalizeVoiceText(transcript));
 
     if (this.pendingVoiceQuestion && this.isYes(command)) {
@@ -750,6 +863,20 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
+
+    if (/^(?:open|show|display)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
+      this.informationPanelOpen = true;
+      this.voiceStatus = 'Information panel opened.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (/^(?:close|hide|dismiss)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
+      this.informationPanelOpen = false;
+      this.voiceStatus = 'Information panel closed.';
+      this.speak(this.voiceStatus);
+      return;
+    }
 
     if (/\b(?:start|turn on|enable|activate)\b.*\b(?:camera|webcam|mirror)\b/.test(command)
       || /\b(?:camera|webcam)\s+(?:on|start)\b/.test(command)) {
@@ -827,18 +954,24 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       .replace(/\s+(?:to|from)\s+(?:(?:my|the)\s+)?(?:look|outfit)$/, '')
       .trim();
 
-    if (!this.refreshArchiveItems()) {
-      this.speak(this.voiceStatus);
+    if (!this.archiveItemsLoaded) {
+      this.pendingArchiveVoiceCommand = command;
+      this.voiceStatus = 'Loading My archive and recommendations…';
+      this.refreshArchiveItems();
       return true;
     }
 
     const terms = this.getSearchTerms(query);
+    const recommendedIds = new Set(this.recommendedArchiveItems.map(item => String(item.id)));
     const matches = terms.length === 0
       ? []
-      : this.archiveItems.filter(item => item.saved && this.matchesArchiveItem(item, terms));
+      : this.archiveItems.filter(item =>
+        (this.archiveItemIds.has(String(item.id)) || recommendedIds.has(String(item.id)))
+        && this.matchesArchiveItem(item, terms)
+      );
 
     if (matches.length === 0) {
-      this.voiceStatus = `I could not find a saved item matching “${query}”. Say add or remove, followed by the item name.`;
+      this.voiceStatus = `I could not find “${query}” in My archive or the recommendations.`;
       this.speak(this.voiceStatus);
       return true;
     }
@@ -948,6 +1081,75 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     );
   }
 
+  private detectRecommendationSwipe(pose: NormalizedLandmark[], now: number): void {
+    if (this.recommendedArchiveItems.length === 0) {
+      this.swipeGestureTracks.clear();
+      this.gestureHandDetected = false;
+      return;
+    }
+    if (now - this.lastRecommendationSwipeAt < SWIPE_COOLDOWN) {
+      return;
+    }
+
+    this.gestureHandDetected = false;
+    for (const wristIndex of [15, 16] as const) {
+      const wrist = pose[wristIndex];
+      if (
+        !wrist
+        || (wrist.visibility ?? 0) < 0.4
+        || wrist.x < 0
+        || wrist.x > 1
+      ) {
+        this.swipeGestureTracks.delete(wristIndex);
+        continue;
+      }
+
+      this.gestureHandDetected = true;
+      const x = 1 - wrist.x;
+      const y = wrist.y;
+      const track = this.swipeGestureTracks.get(wristIndex);
+      if (
+        !track
+        || now - track.startedAt > SWIPE_MAX_DURATION
+        || Math.abs(y - track.startY) > 0.24
+        || x < track.lastX - 0.08
+      ) {
+        this.swipeGestureTracks.set(wristIndex, { startX: x, startY: y, lastX: x, startedAt: now });
+        continue;
+      }
+
+      track.lastX = x;
+      if (x - track.startX >= SWIPE_DISTANCE) {
+        this.lastRecommendationSwipeAt = now;
+        this.swipeGestureTracks.clear();
+        this.advanceRecommendation();
+        return;
+      }
+    }
+  }
+
+  private advanceRecommendation(): void {
+    const recommendations = this.recommendedArchiveItems;
+    if (recommendations.length === 0) {
+      return;
+    }
+
+    const nextIndex = this.recommendationIndex < 0 || this.recommendationIndex >= recommendations.length
+      ? 0
+      : (this.recommendationIndex + 1) % recommendations.length;
+    const item = recommendations[nextIndex];
+    this.recommendationIndex = nextIndex;
+    this.selectItem(item);
+    this.gestureFeedback = `Trying on ${item.name}`;
+    if (this.gestureFeedbackTimer !== null) {
+      window.clearTimeout(this.gestureFeedbackTimer);
+    }
+    this.gestureFeedbackTimer = window.setTimeout(() => {
+      this.gestureFeedback = '';
+      this.gestureFeedbackTimer = null;
+    }, 2400);
+  }
+
   private selectItem(item: WardrobeItem): void {
     const mirrorItem: MirrorItem = {
       id: String(item.id),
@@ -1012,23 +1214,46 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private refreshArchiveItems(): boolean {
+    if (this.archiveRefreshSubscription) {
+      return true;
+    }
+
     const userId = localStorage.getItem('the-archive-user-id') || 'default';
-    forkJoin([
+    this.archiveRefreshSubscription = forkJoin([
       this.http.get<any[]>(`${environment.host}/api/archive/content?type=garment`),
       this.http.get<any>(`${environment.host}/api/archive/state/${encodeURIComponent(userId)}`)
     ]).subscribe({
       next: ([entries, state]) => this.zone.run(() => {
+        this.archiveRefreshSubscription = undefined;
+        this.archiveItemsLoaded = true;
         this.savedLookKeys = new Set((state?.savedLooks || []).map((look: any) => look.key));
         this.likedItemIds = new Set((state?.likedIds || []).map((id: unknown) => String(id)));
-        const sharedIds = new Set([...(state?.savedItemIds || []), ...(state?.wardrobeItemIds || [])]);
+        this.archiveItemIds = new Set([
+          ...(state?.likedIds || []),
+          ...(state?.savedItemIds || []),
+          ...(state?.wardrobeItemIds || [])
+        ].map((id: unknown) => String(id)));
         this.archiveItems = entries.map((item: any) => ({
           id: String(item.id), name: item.name, designer: item.designer || '', slot: item.slot,
           category: item.category || 'Accessories', color: item.color || '', price: item.price || '',
           image: item.image?.startsWith('/') ? `${environment.host}${item.image}` : item.image,
-          saved: sharedIds.has(String(item.id))
+          saved: this.archiveItemIds.has(String(item.id))
         }));
+        const pendingCommand = this.pendingArchiveVoiceCommand;
+        this.pendingArchiveVoiceCommand = null;
+        if (pendingCommand) {
+          this.handleVoiceItemCommand(pendingCommand);
+        }
       }),
-      error: () => this.zone.run(() => { this.archiveItems = []; this.voiceStatus = 'Shared archive is unavailable. Check the backend connection.'; })
+      error: () => this.zone.run(() => {
+        this.archiveRefreshSubscription = undefined;
+        this.archiveItemsLoaded = false;
+        this.pendingArchiveVoiceCommand = null;
+        this.archiveItems = [];
+        this.likedItemIds.clear();
+        this.archiveItemIds.clear();
+        this.voiceStatus = 'Shared archive is unavailable. Check the backend connection.';
+      })
     });
     return true;
   }
@@ -1075,7 +1300,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     const alternatives: Record<string, string[]> = {
       blue: ['blue', 'navy', 'midnight'],
       brown: ['brown', 'espresso'],
+      frame: ['frame', 'frames', 'glasses', 'eyewear'],
+      frames: ['frame', 'frames', 'glasses', 'eyewear'],
       green: ['green', 'olive', 'pistachio'],
+      glasses: ['frame', 'frames', 'glasses', 'eyewear'],
+      lunettes: ['frame', 'frames', 'glasses', 'eyewear', 'lunettes'],
       shirt: ['shirt', 'tshirt', 'tee', 'top'],
       shoe: ['shoe', 'loafer', 'sneaker', 'boot'],
       tshirt: ['tshirt', 'shirt', 'tee', 'top'],
@@ -1200,6 +1429,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
           this.poseLandmarks = pose;
           this.faceDetected = face.length > 0;
           this.bodyDetected = [11, 12, 23, 24].every(index => (pose[index]?.visibility ?? 0) > 0.35);
+          this.detectRecommendationSwipe(pose, now);
           this.statusMessage = this.detectionStatus;
         });
       } catch (error) {
@@ -1275,11 +1505,16 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private describeCameraError(error: unknown): string {
     if (error instanceof DOMException) {
-      if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
-        return 'Camera access was denied. Allow camera access in your browser settings, then try again.';
+      if (error.name === 'NotAllowedError') {
+        return this.voiceSupported
+          ? 'Camera or microphone permission was denied. Allow both in your browser settings, then try again.'
+          : 'Camera access was denied. Allow camera access in your browser settings, then try again.';
+      }
+      if (error.name === 'SecurityError') {
+        return 'The camera and microphone require HTTPS or localhost and permission in your browser settings.';
       }
       if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
-        return 'No webcam was found on this device.';
+        return this.voiceSupported ? 'No camera or microphone was found on this device.' : 'No webcam was found on this device.';
       }
       if (error.name === 'NotReadableError' || error.name === 'TrackStartError') {
         return 'The webcam is already in use by another application.';

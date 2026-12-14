@@ -592,6 +592,19 @@ button {
   position: relative;
 }
 
+.camera-gesture-hint {
+  background: rgba(10, 12, 10, .76);
+  bottom: 16px;
+  color: #fff;
+  font-size: 10px;
+  letter-spacing: .03em;
+  max-width: calc(100% - 32px);
+  padding: 9px 12px;
+  position: absolute;
+  right: 16px;
+  z-index: 3;
+}
+
 .camera-live-layer {
   height: 100%;
   inset: 0;
@@ -2033,6 +2046,10 @@ body:has(.try-on-page) {
   text-align: left;
   width: 100%;
 }
+.mirror-recommendation-item.is-active {
+  background: rgba(104,116,82,.16);
+  box-shadow: inset 3px 0 #687452;
+}
 .mirror-recommendation-item img { background: rgba(255,255,255,.35); flex: 0 0 42px; height: 48px; object-fit: cover; width: 42px; }
 .mirror-recommendation-item > span { display: grid; flex: 1; gap: 4px; min-width: 0; }
 .mirror-recommendation-item strong { font-family: Georgia,serif; font-size: 12px; font-weight: 400; }
@@ -2047,4 +2064,39 @@ body:has(.try-on-page) {
   .mirror-recommendation-item img { flex-basis: 34px; height: 40px; width: 34px; }
   .mirror-recommendation-item strong { font-size: 10px; }
   .mirror-recommendation-item i { font-size: 7px; }
+}
+
+.information-toggle {
+  align-items: center;
+  background: rgba(15, 17, 15, .82);
+  border: 1px solid rgba(255,255,255,.35);
+  border-right: 0;
+  border-radius: 8px 0 0 8px;
+  color: #fff;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-size: 9px;
+  gap: 8px;
+  justify-content: center;
+  letter-spacing: .12em;
+  min-height: 84px;
+  padding: 11px 9px;
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  writing-mode: vertical-rl;
+  z-index: 8;
+}
+.information-toggle:hover,
+.information-toggle:focus-visible {
+  background: #fff;
+  color: #111;
+}
+.try-on-page.information-open .information-toggle { right: min(390px, 32vw); }
+
+@media (max-width: 700px) {
+  .information-toggle { min-height: 74px; }
+  .try-on-page.information-open .information-toggle { right: min(390px, 72vw); }
 }

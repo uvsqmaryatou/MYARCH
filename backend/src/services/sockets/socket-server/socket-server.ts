@@ -134,9 +134,19 @@ export class SocketServer {
       if (data.event === 'archive:state:update' && data.data && typeof data.data === 'object') {
         const userId = typeof data.data.userId === 'string' ? data.data.userId : 'default';
         const state = data.data.state || {};
-        const updates: Record<string, string[]> = {};
+        const updates: Record<string, unknown> = {};
         for (const field of ['likedIds', 'savedItemIds', 'wardrobeItemIds']) {
           if (Array.isArray(state[field])) updates[field] = [...new Set((state[field] as unknown[]).filter((id): id is string => typeof id === 'string'))];
+        }
+        if (Array.isArray(state.boards) && state.boards.every((board: unknown) => {
+          if (!board || typeof board !== 'object' || Array.isArray(board)) return false;
+          const value = board as Record<string, unknown>;
+          return typeof value.id === 'string'
+            && typeof value.name === 'string'
+            && Array.isArray(value.itemIds)
+            && value.itemIds.every((itemId: unknown) => typeof itemId === 'string');
+        })) {
+          updates.boards = state.boards;
         }
         if (Object.keys(updates).length) {
           void UserArchive.findByIdAndUpdate(userId, { $set: updates, $setOnInsert: { _id: userId } }, { upsert: true, new: true, setDefaultsOnInsert: true })

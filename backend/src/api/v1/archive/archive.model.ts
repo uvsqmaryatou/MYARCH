@@ -26,9 +26,16 @@ export interface IUserArchive extends Document {
   savedItemIds: string[];
   wardrobeItemIds: string[];
   savedLooks: any[];
+  boards: { id: string; name: string; itemIds: string[] }[];
   legacyMigrationVersion?: number;
   defaultCatalogVersion?: number;
 }
+
+const boardSchema = new Schema({
+  id: { type: String, required: true },
+  name: { type: String, required: true, trim: true, maxlength: 60 },
+  itemIds: { type: [String], default: [] },
+}, { _id: false });
 
 const userArchiveSchema = new Schema({
   _id: { type: String, required: true },
@@ -36,6 +43,7 @@ const userArchiveSchema = new Schema({
   savedItemIds: { type: [String], default: [] },
   wardrobeItemIds: { type: [String], default: [] },
   savedLooks: { type: [Schema.Types.Mixed], default: [] },
+  boards: { type: [boardSchema], default: [] },
   legacyMigrationVersion: { type: Number, default: 0 },
   defaultCatalogVersion: { type: Number, default: 0 },
 }, { timestamps: true, collection: 'user_archives' });
