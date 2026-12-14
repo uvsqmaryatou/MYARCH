@@ -86,3 +86,20 @@ The mobile app is the content and wardrobe control center. The Angular app is th
 Start MongoDB, then start `backend`, `frontend` and `Mobile_Version`. The local URLs are `http://localhost:8080`, `http://localhost:4200` and `http://localhost:8443`. Open the Angular mirror on the computer and the mobile Vite URL on the phone using the computer’s LAN IP. On the phone, open **Mirror**; set **Shared backend address** to the computer’s reachable backend URL (for example `http://192.168.1.20:8080` on the same Wi-Fi), and choose **Launch desktop mirror**. Select a runway look or garment on the phone to update the mirror without refreshing. Likes, wardrobe changes and saved outfits use the shared database. Mirror changes and saves are sent back to the phone over Socket.IO. Older desktop archive and saved-look entries in local storage are imported into the shared database on first mirror launch.
 
 Use the computer’s LAN address rather than `localhost` on the phone. Direct browser speech recognition needs HTTPS; on local HTTP, use the phone keyboard’s dictation microphone in the mirror command field. HTTPS is also needed for camera access from a phone or connections over the public internet. The desktop browser must already have the mirror open and connected, since a web page cannot start a browser that is closed. The current app uses a shared default profile because it has no sign-in flow; both devices therefore see the same archive.
+
+## Fashion catalogue imports
+
+The backend can import a small, repeatable sample of runway metadata and fashion products into the same MongoDB `archive_content` catalogue used by mobile and the desktop mirror. From `backend/`, run:
+
+```sh
+npm run import:fashion -- --source=vogue --limit=160 --designers=20 --scan-rows=5000
+npm run import:fashion -- --source=channel3 --products=250
+```
+
+The Vogue importer reads metadata rows only from the [ROSCOSMOS runway dataset](https://huggingface.co/datasets/ROSCOSMOS/Vogue-Runway-Weburl-Dataset). The dataset does not grant rights to the linked Vogue photographs, so the app displays a local placeholder and retains the source URL as metadata; it never downloads or republishes those photos. Garment-to-look relationships are kept in `look_garments` and are only added explicitly.
+
+Channel3 import requires a free API key in the backend environment (`CHANNEL3_API_KEY`); never put it in the mobile or desktop frontend. The importer makes a limited number of category searches and stores product records with a two-hour cache expiry. Product details are refreshed from Channel3 when an individual product is opened; retailer URLs are short-lived and should not be treated as permanent. Channel3 publisher terms require commission disclosure near tracked links and restrict storing a significant portion of its catalogue. See [Channel3 Fashion API](https://channel3.ai/product-data/fashion) and [publisher terms](https://channel3.ai/terms/publishers).
+
+The import command records each run in `fashion_import_runs`. It can also run both sources with `--source=all`; a missing Channel3 key is recorded as a failed Channel3 run while Vogue can still import independently.
+
+Runway cards use five locally hosted Unsplash photographs as **illustrative editorial images**, not as photographs of the listed Vogue looks. The UI labels them as illustrations and links each look to the photographer’s Unsplash page. Credits: [Kenula Abeywickrama](https://unsplash.com/photos/model-walks-down-a-runway-at-a-fashion-show-rRW3DVOFuIY), [Kenula Abeywickrama](https://unsplash.com/photos/fashion-model-walks-runway-in-stylish-outfit-q4zfR5vfY_U), [Lena Ruffinatto](https://unsplash.com/photos/models-walk-during-a-fashion-show-backstage-316484bgQS4), [Joel Mott](https://unsplash.com/photos/woman-wearing-floral-dress-at-the-street-kvxohKMEWbE), and [Jayson Hinrichsen](https://unsplash.com/photos/woman-wearing-denim-jacket-c7Rty-qE79o). They are used under the [Unsplash License](https://unsplash.com/license).

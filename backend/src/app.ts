@@ -12,6 +12,7 @@ import { config, getHostDomain } from './config/environment';
 import { DIContainer, SocketsService } from './services';
 import { Logger } from './api/shared/utils/logger';
 import { seedArchiveContent } from './api/v1/archive/archive.seed';
+import { ensureArchiveIndexes } from './api/v1/archive/archive.model';
 export class App {
     private logger: Logger = new Logger();
     private app!: express.Application;
@@ -88,6 +89,7 @@ export class App {
         try {
             // connect to database
             await MongoAdapter.connect();
+            await ensureArchiveIndexes();
             await seedArchiveContent();
             this.logger.success(`MongoDB is connected on ${config.mongo.uri}`);
             const Str = mongoose.Schema.Types.String as any;
