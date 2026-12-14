@@ -6,7 +6,9 @@
   "scripts": {
     "build": "npx tsc",
     "start": "ts-node-dev src/index.ts",
-    "dev": "nodemon --legacy-watch"
+    "dev": "nodemon --legacy-watch",
+    "import:fashion": "ts-node src/api/v1/archive/importers/import-fashion.ts",
+    "catalog:runway-photos": "ts-node src/api/v1/archive/importers/apply-runway-editorial-photos.ts"
   },
   "keywords": [],
   "author": "",

@@ -3,7 +3,8 @@ import io from 'socket.io';
 import { Logger } from '../../../api/shared/utils/logger';
 import { config, getHostDomain } from '../../../config/environment';
 import mongoose from 'mongoose';
-import { ArchiveContent, UserArchive } from '../../../api/v1/archive/archive.model';
+import { createHash } from 'crypto';
+import { ArchiveContent, UserArchive, UserOutfit } from '../../../api/v1/archive/archive.model';
 
 const MirrorSnapshot = mongoose.models.MirrorSnapshot || mongoose.model('MirrorSnapshot', new mongoose.Schema({
   _id: String,
@@ -144,7 +145,8 @@ export class SocketServer {
           return typeof value.id === 'string'
             && typeof value.name === 'string'
             && Array.isArray(value.itemIds)
-            && value.itemIds.every((itemId: unknown) => typeof itemId === 'string');
+            && value.itemIds.every((itemId: unknown) => typeof itemId === 'string')
+            && (!Array.isArray(value.items) || value.items.every((item: any) => item && ['garment', 'outfit', 'look'].includes(item.entityType) && typeof item.entityId === 'string'));
         })) {
           updates.boards = state.boards;
         }
@@ -162,8 +164,14 @@ export class SocketServer {
           if (!items.length || items.length !== ids.length) return;
           const key = `look-${ids.slice().sort().join('-')}`;
           const look = { key, title: items.map(item => item.name).join(' + '), note: items.map(item => item.type).join(' · '), itemIds: ids, image: items[0].image };
+          const garments = items.filter(item => item.type === 'garment');
+          if (garments.length !== items.length) return;
+          const outfit = await UserOutfit.findOneAndUpdate({ userId, legacyKey: key }, { $setOnInsert: {
+            _id: `mirror-outfit-${createHash('sha1').update(key).digest('hex').slice(0, 20)}`,
+            userId, legacyKey: key, name: look.title.slice(0, 100), description: 'Saved from the Smart Mirror', garmentIds: ids, coverImage: items[0].image,
+          } }, { upsert: true, new: true, setDefaultsOnInsert: true });
           const saved = await UserArchive.findByIdAndUpdate(userId, { $addToSet: { savedLooks: look }, $setOnInsert: { _id: userId } }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
-          this.io.emit('archive:state', saved);
+          this.io.emit('archive:state', { ...saved, savedOutfitId: outfit._id });
         }).catch(error => this.logger.error('Could not save mirror look', error));
         return;
       }
