@@ -610,7 +610,20 @@ button {
   inset: 0;
   position: absolute;
   transform: scaleX(-1);
+  transform-origin: center;
   width: 100%;
+}
+
+.camera-zoom-indicator {
+  background: rgba(10, 12, 10, .76);
+  color: #fff;
+  font-size: 10px;
+  left: 16px;
+  letter-spacing: .08em;
+  padding: 9px 12px;
+  position: absolute;
+  top: 16px;
+  z-index: 3;
 }
 
 .camera-live-layer video,
@@ -951,6 +964,122 @@ button {
   margin: 8px 0 0;
 }
 
+.mirror-archive-tabs {
+  border-bottom: 1px solid #e6e4dc;
+  display: flex;
+  gap: 4px;
+  margin-top: 12px;
+}
+
+.mirror-archive-tabs button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: #75796d;
+  cursor: pointer;
+  flex: 1;
+  font-size: 8px;
+  letter-spacing: .08em;
+  padding: 9px 3px 7px;
+}
+
+.mirror-archive-tabs button.active {
+  border-bottom-color: #697258;
+  color: #41483c;
+  font-weight: 700;
+}
+
+.mirror-archive-tabs button span {
+  color: #92938c;
+  margin-left: 3px;
+}
+
+.mirror-archive-boards {
+  margin-top: 12px;
+}
+
+.mirror-archive-subheading {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 8px;
+}
+
+.mirror-archive-subheading strong,
+.mirror-archive-subheading > span {
+  color: #75796d;
+  font-size: 8px;
+  letter-spacing: .09em;
+}
+
+.mirror-archive-subheading button {
+  background: transparent;
+  border: 0;
+  color: #62685a;
+  cursor: pointer;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  padding: 4px 0;
+}
+
+.mirror-archive-board-list {
+  display: flex;
+  gap: 7px;
+  max-height: 124px;
+  overflow: auto;
+  padding-bottom: 3px;
+}
+
+.mirror-archive-board {
+  align-items: center;
+  background: #f7f6f1;
+  border: 1px solid #e6e4dc;
+  color: #41483c;
+  cursor: pointer;
+  display: flex;
+  flex: 0 0 74%;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  text-align: left;
+}
+
+.mirror-archive-board:hover {
+  background: #e8e9df;
+  border-color: #b7beaa;
+}
+
+.mirror-archive-board img {
+  flex: 0 0 38px;
+  height: 42px;
+  object-fit: cover;
+  width: 38px;
+}
+
+.mirror-archive-board-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.mirror-archive-board-copy strong,
+.mirror-archive-board-copy small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mirror-archive-board-copy strong {
+  font-size: 9px;
+}
+
+.mirror-archive-board-copy small {
+  color: #75796d;
+  font-size: 8px;
+  margin-top: 4px;
+}
+
 .mirror-archive-list {
   display: grid;
   gap: 8px;
@@ -978,6 +1107,17 @@ button {
 .mirror-archive-item.selected {
   background: #e8e9df;
   border-color: #b7beaa;
+}
+
+.mirror-archive-item.is-active {
+  box-shadow: inset 3px 0 #697258;
+}
+
+.mirror-archive-board-description {
+  color: #75796d;
+  font-size: 9px;
+  line-height: 1.5;
+  margin: 0 0 8px;
 }
 
 .mirror-archive-item img {
@@ -1014,6 +1154,14 @@ button {
   color: #697258;
   flex: 0 0 auto;
   font-size: 9px;
+}
+.mirror-archive-action.is-on-you,
+.mirror-recommendation-item i.is-on-you {
+  background: #687452;
+  border-radius: 999px;
+  color: #fff;
+  font-weight: 600;
+  padding: 3px 6px;
 }
 
 .mirror-archive-empty {

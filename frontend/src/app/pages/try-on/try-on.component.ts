@@ -45,6 +45,55 @@ interface MirrorItem {
   price?: string;
 }
 
+interface ArchiveOutfit {
+  id: string;
+  name: string;
+  description?: string;
+  garmentIds: string[];
+  coverImage?: string;
+}
+
+interface ArchiveBoardItem {
+  entityType: 'garment' | 'outfit' | 'look';
+  entityId: string;
+  position?: number;
+}
+
+interface ArchiveBoard {
+  id: string;
+  name: string;
+  description?: string;
+  coverImage?: string;
+  itemIds?: string[];
+  items?: ArchiveBoardItem[];
+}
+
+interface ArchiveLook {
+  id: string;
+  name: string;
+  image: string;
+  designer?: string;
+  itemIds?: string[];
+}
+
+interface ArchiveSwipeEntry {
+  id: string;
+  name: string;
+  type: 'garment' | 'outfit' | 'look';
+  image: string;
+  detail: string;
+  items: WardrobeItem[];
+}
+
+type PendingArchiveSave =
+  | { kind: 'item'; item: WardrobeItem }
+  | { kind: 'outfit'; itemIds: string[]; name: string };
+
+type ArchiveSaveDestination =
+  | { type: 'archive' }
+  | { type: 'outfits' }
+  | { type: 'board'; board: ArchiveBoard };
+
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
@@ -85,6 +134,7 @@ interface VoiceQuestion {
 }
 
 type OverlayKind = 'glasses' | 'top' | 'outerwear' | 'bottom' | 'dress' | 'shoes' | 'bag' | 'accessory';
+type CameraZoomTarget = 'face' | 'upperBody' | 'waist' | 'arms' | 'legs' | 'shoes' | 'body';
 
 const FACE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -94,6 +144,7 @@ const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/was
 const SWIPE_DISTANCE = 0.13;
 const SWIPE_MAX_DURATION = 1600;
 const SWIPE_COOLDOWN = 1400;
+const VOICE_FOLLOW_UP_TIMEOUT = 30_000;
 
 @Component({
   selector: 'app-try-on',
@@ -102,6 +153,7 @@ const SWIPE_COOLDOWN = 1400;
 })
 export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   @ViewChild('cameraVideo') private cameraVideo?: ElementRef<HTMLVideoElement>;
+  @ViewChild('cameraStage') private cameraStage?: ElementRef<HTMLDivElement>;
 
   itemName = '';
   itemId = '';
@@ -125,6 +177,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   lastVoiceCommand = '';
   informationPanelOpen = true;
   archivePanelOpen = false;
+  archiveView: 'items' | 'outfits' | 'boards' | 'board' = 'items';
+  archiveBoards: ArchiveBoard[] = [];
+  archiveOutfits: ArchiveOutfit[] = [];
+  archiveLooks: ArchiveLook[] = [];
+  activeArchiveBoardId: string | null = null;
   recommendationPanelOpen = false;
   recommendationPreviewItem: MirrorItem | null = null;
   gestureFeedback = '';
@@ -134,6 +191,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   errorMessage = '';
   faceLandmarks: NormalizedLandmark[] = [];
   poseLandmarks: NormalizedLandmark[] = [];
+  cameraZoomTarget: CameraZoomTarget | null = null;
   videoWidth = 1280;
   videoHeight = 720;
 
@@ -151,7 +209,14 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private voiceRestartTimer: number | null = null;
   private initialVoiceCommand = '';
   private pendingVoiceQuestion: VoiceQuestion | null = null;
+  private pendingVoiceResponseExpiresAt = 0;
+  private pendingArchiveSave: PendingArchiveSave | null = null;
+  private pendingArchiveSaveItemQuery: string | null = null;
+  private pendingArchiveSaveDestinationCommand: string | null = null;
+  private pendingArchiveSavePrompted = false;
   private pendingArchiveVoiceCommand: string | null = null;
+  private pendingArchiveBoardCommand: string | null = null;
+  private pendingArchiveViewPreview: 'items' | 'outfits' | null = null;
   private pendingRecommendationQuery: string | null = null;
   private wakeWordExpiresAt = 0;
   private archiveItems: WardrobeItem[] = [];
@@ -161,7 +226,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private suggestionItems: WardrobeItem[] = [];
   private swipeGestureTracks = new Map<number, SwipeGestureTrack>();
   private lastRecommendationSwipeAt = 0;
-  private archiveSwipeIndex = -1;
+  archiveSwipeIndex = -1;
   private gestureFeedbackTimer: number | null = null;
 
   constructor(
@@ -379,6 +444,44 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return `0 0 ${this.videoWidth} ${this.videoHeight}`;
   }
 
+  get cameraZoomLabel(): string {
+    switch (this.cameraZoomTarget) {
+      case 'face': return 'FACE';
+      case 'upperBody': return 'UPPER BODY';
+      case 'waist': return 'WAIST';
+      case 'arms': return 'ARMS';
+      case 'legs': return 'LEGS';
+      case 'shoes': return 'SHOES';
+      case 'body': return 'BODY';
+      default: return '';
+    }
+  }
+
+  get cameraTransform(): string {
+    if (!this.cameraZoomTarget) return 'scaleX(-1)';
+
+    const point = this.cameraZoomCenter();
+    const stage = this.cameraStage?.nativeElement;
+    const stageWidth = stage?.clientWidth ?? 0;
+    const stageHeight = stage?.clientHeight ?? 0;
+    let x = point.x / this.videoWidth;
+    let y = point.y / this.videoHeight;
+    if (stageWidth > 0 && stageHeight > 0) {
+      const coverScale = Math.max(stageWidth / this.videoWidth, stageHeight / this.videoHeight);
+      const cropX = (this.videoWidth * coverScale - stageWidth) / 2;
+      const cropY = (this.videoHeight * coverScale - stageHeight) / 2;
+      x = (point.x * coverScale - cropX) / stageWidth;
+      y = (point.y * coverScale - cropY) / stageHeight;
+    }
+    x = Math.max(0, Math.min(1, x));
+    y = Math.max(0, Math.min(1, y));
+    const scale = this.cameraZoomTarget === 'body' ? 1.4 : 2.2;
+    const translateX = scale * (x - 0.5) * 100;
+    const translateY = -scale * (y - 0.5) * 100;
+
+    return `translate(${translateX}%, ${translateY}%) scale(${scale}) scaleX(-1)`;
+  }
+
   overlayColorFor(itemColor: string): string {
     const color = itemColor.toLowerCase();
     if (/ivory|white|cream/.test(color)) {
@@ -563,6 +666,232 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.archiveItems.filter(item => this.archiveItemIds.has(String(item.id)));
   }
 
+  get activeArchiveBoard(): ArchiveBoard | undefined {
+    return this.archiveBoards.find(board => board.id === this.activeArchiveBoardId);
+  }
+
+  get archiveSwipeEntries(): ArchiveSwipeEntry[] {
+    if (this.archiveView === 'board') {
+      const board = this.activeArchiveBoard;
+      if (!board) return [];
+      const boardItems = board.items?.length
+        ? board.items
+        : (board.itemIds || []).map((entityId, position) => ({
+          entityType: this.archiveOutfits.some(outfit => outfit.id === entityId)
+            ? 'outfit' as const
+            : this.archiveItems.some(item => String(item.id) === entityId) ? 'garment' as const : 'look' as const,
+          entityId,
+          position
+        }));
+      return [...boardItems]
+        .sort((left, right) => (left.position || 0) - (right.position || 0))
+        .map(item => this.resolveArchiveBoardItem(item))
+        .filter((entry): entry is ArchiveSwipeEntry => entry !== null);
+    }
+
+    if (this.archiveView === 'outfits') {
+      return this.archiveOutfits.map(outfit => {
+        const items = this.archiveItemsForIds(outfit.garmentIds);
+        return {
+          id: `outfit:${outfit.id}`,
+          name: outfit.name,
+          type: 'outfit' as const,
+          image: this.archiveImage(outfit.coverImage) || items[0]?.image || '',
+          detail: `${items.length} ${items.length === 1 ? 'piece' : 'pieces'}`,
+          items
+        };
+      });
+    }
+
+    if (this.archiveView !== 'items') return [];
+
+    return this.myArchiveItems.map(item => ({
+      id: `garment:${item.id}`,
+      name: item.name,
+      type: 'garment',
+      image: item.image,
+      detail: `${item.designer || 'THE ARCHIVE'} · ${item.category}`,
+      items: [item]
+    }));
+  }
+
+  archiveEntryIsSelected(entry: ArchiveSwipeEntry): boolean {
+    return entry.items.length > 0
+      && entry.items.every(item => this.isArchiveItemSelected(item));
+  }
+
+  openArchiveView(view: 'items' | 'outfits' | 'boards'): void {
+    this.clearUnconfirmedArchivePreview();
+    this.archiveView = view;
+    this.activeArchiveBoardId = null;
+    this.archiveSwipeIndex = -1;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.pendingArchiveViewPreview = null;
+    if (view === 'items' || view === 'outfits') {
+      if (this.archiveItemsLoaded) {
+        if (!this.previewInitialArchiveEntry()) {
+          this.voiceStatus = view === 'items'
+            ? 'Your archive has no saved pieces yet.'
+            : 'You do not have any saved outfits yet.';
+          this.speak(this.voiceStatus);
+        }
+      } else {
+        this.pendingArchiveViewPreview = view;
+      }
+    }
+  }
+
+  openArchiveBoard(board: ArchiveBoard): void {
+    this.clearUnconfirmedArchivePreview();
+    this.closeRecommendations();
+    this.archivePanelOpen = true;
+    this.archiveView = 'board';
+    this.activeArchiveBoardId = board.id;
+    this.archiveSwipeIndex = -1;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.pendingArchiveViewPreview = null;
+    if (this.archiveSwipeEntries.some(entry => entry.items.length > 0)) {
+      this.previewInitialArchiveEntry();
+    } else {
+      this.voiceStatus = `${board.name} has no available items to preview. Add pieces or outfits to it in My archive on your phone.`;
+      this.speak(this.voiceStatus);
+    }
+  }
+
+  selectArchiveEntry(entry: ArchiveSwipeEntry, index: number): void {
+    if (entry.items.length === 0) {
+      this.voiceStatus = `${entry.name} has no garments available to try on.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+    this.archiveSwipeIndex = index;
+    const entryIds = new Set(entry.items.map(item => String(item.id)));
+    const alreadySelected = entry.items.every(item => this.isArchiveItemSelected(item));
+    if (alreadySelected) {
+      entryIds.forEach(id => this.confirmedArchiveItemIds.delete(id));
+      this.selectedItems = this.selectedItems.filter(item => !entryIds.has(String(item.id)));
+      this.refreshCurrentItemAfterArchiveChange();
+      this.voiceStatus = `Removed ${entry.name} from your look.`;
+      this.statusMessage = this.voiceStatus;
+      this.publishMirrorState();
+      return;
+    }
+
+    this.previewArchiveEntry(entry, false);
+    entryIds.forEach(id => this.confirmedArchiveItemIds.add(id));
+    this.voiceStatus = `Added ${entry.name} to your look.`;
+    this.statusMessage = this.voiceStatus;
+    this.publishMirrorState();
+    if (!this.cameraActive && !this.cameraStarting) void this.startCamera();
+  }
+
+  private previewArchiveEntry(entry: ArchiveSwipeEntry, publish = true): void {
+    const browseItemIds = new Set(
+      this.archiveSwipeEntries.flatMap(candidate => candidate.items.map(item => String(item.id)))
+    );
+    this.selectedItems = this.selectedItems.filter(item =>
+      !browseItemIds.has(String(item.id))
+      || this.confirmedArchiveItemIds.has(String(item.id))
+    );
+
+    for (const item of entry.items) {
+      if (this.selectedItems.some(selected => String(selected.id) === String(item.id))) continue;
+      const mirrorItem = this.toMirrorItem(item);
+      const slot = this.overlaySlotFor(mirrorItem);
+      this.selectedItems = [
+        ...this.selectedItems.filter(selected =>
+          this.confirmedArchiveItemIds.has(String(selected.id))
+          || this.overlaySlotFor(selected) !== slot
+        ),
+        mirrorItem
+      ];
+    }
+
+    const currentItem = entry.items[entry.items.length - 1];
+    if (currentItem) this.setCurrentItem(this.toMirrorItem(currentItem));
+    if (publish) this.publishMirrorState();
+  }
+
+  private previewInitialArchiveEntry(): boolean {
+    const index = this.archiveSwipeEntries.findIndex(entry => entry.items.length > 0);
+    if (index < 0) return false;
+    this.previewArchiveEntryAt(index);
+    return true;
+  }
+
+  private previewArchiveEntryAt(index: number): void {
+    const entry = this.archiveSwipeEntries[index];
+    if (!entry || entry.items.length === 0) return;
+
+    this.archiveSwipeIndex = index;
+    const previouslyConfirmedIds = new Set(this.confirmedArchiveItemIds);
+    this.previewArchiveEntry(entry);
+    const entryItemIds = entry.items.map(item => String(item.id));
+    const description = entry.type === 'outfit' ? `the outfit ${entry.name}` : entry.name;
+
+    if (entryItemIds.some(id => !previouslyConfirmedIds.has(id))) {
+      this.askVoiceQuestion(
+        `Would you like to keep ${description} in your look? Say yes to keep it, or swipe right to try another item.`,
+        () => {
+          entryItemIds.forEach(id => this.confirmedArchiveItemIds.add(id));
+          this.voiceStatus = `Keeping ${description} in your look. Say “remove ${entry.name}” to take it off.`;
+          this.speak(this.voiceStatus);
+        },
+        () => {
+          const rejectedIds = new Set(entryItemIds.filter(id => !previouslyConfirmedIds.has(id)));
+          this.selectedItems = this.selectedItems.filter(item => !rejectedIds.has(String(item.id)));
+          rejectedIds.forEach(id => this.confirmedArchiveItemIds.delete(id));
+          this.refreshCurrentItemAfterArchiveChange();
+          this.publishMirrorState();
+          this.voiceStatus = `Skipped ${entry.name}. Swipe right to try another item.`;
+          this.speak(this.voiceStatus);
+        }
+      );
+    } else {
+      this.voiceStatus = `${entry.name} is already in your look. Swipe right to preview another item.`;
+      this.speak(this.voiceStatus);
+    }
+
+    this.setGestureFeedback(`Trying on ${entry.name}`);
+  }
+
+  private clearUnconfirmedArchivePreview(): void {
+    if (!this.archivePanelOpen) return;
+
+    const previewIds = new Set(
+      this.archiveSwipeEntries.flatMap(entry => entry.items.map(item => String(item.id)))
+    );
+    const removedIds = new Set(
+      this.selectedItems
+        .filter(item => previewIds.has(String(item.id)) && !this.confirmedArchiveItemIds.has(String(item.id)))
+        .map(item => String(item.id))
+    );
+    if (removedIds.size === 0) return;
+
+    this.selectedItems = this.selectedItems.filter(item => !removedIds.has(String(item.id)));
+    this.refreshCurrentItemAfterArchiveChange();
+    this.publishMirrorState();
+  }
+
+  private setGestureFeedback(message: string): void {
+    this.gestureFeedback = message;
+    if (this.gestureFeedbackTimer !== null) {
+      window.clearTimeout(this.gestureFeedbackTimer);
+    }
+    this.gestureFeedbackTimer = window.setTimeout(() => {
+      this.gestureFeedback = '';
+      this.gestureFeedbackTimer = null;
+    }, 2400);
+  }
+
+  private refreshCurrentItemAfterArchiveChange(): void {
+    const currentItem = this.selectedItems[this.selectedItems.length - 1];
+    if (currentItem) this.setCurrentItem(currentItem);
+    else this.clearCurrentItem();
+  }
+
   get recommendedArchiveItems(): WardrobeItem[] {
     return this.suggestionItems.slice(0, 4);
   }
@@ -573,6 +902,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   isArchiveItemSelected(item: WardrobeItem): boolean {
     return this.selectedItems.some(selected => selected.id === String(item.id));
+  }
+
+  isRecommendationOnMirror(item: WardrobeItem): boolean {
+    return this.isArchiveItemSelected(item)
+      || this.recommendationPreviewItem?.id === String(item.id);
   }
 
   selectArchiveItem(item: WardrobeItem): void {
@@ -865,6 +1199,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
     this.voiceListening = false;
     this.wakeWordExpiresAt = 0;
+    this.pendingVoiceResponseExpiresAt = 0;
     if (this.voiceRestartTimer !== null) {
       window.clearTimeout(this.voiceRestartTimer);
       this.voiceRestartTimer = null;
@@ -910,6 +1245,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
+    if (
+      Date.now() <= this.pendingVoiceResponseExpiresAt
+      && (this.pendingArchiveSave || this.pendingVoiceQuestion)
+    ) {
+      this.pendingVoiceResponseExpiresAt = 0;
+      this.handleVoiceCommand(transcript, transcript);
+      return;
+    }
+
     if (Date.now() <= this.wakeWordExpiresAt) {
       this.wakeWordExpiresAt = 0;
       this.handleVoiceCommand(transcript, transcript);
@@ -923,6 +1267,45 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.lastVoiceCommand = heardTranscript;
     const command = this.toEnglishVoiceCommand(this.normalizeVoiceText(transcript));
 
+    if (/^(?:open|show|display)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
+      this.informationPanelOpen = true;
+      this.voiceStatus = 'Information panel opened.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (/^(?:close|hide|dismiss)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
+      this.informationPanelOpen = false;
+      this.voiceStatus = 'Information panel closed.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (/^(?:zoom\s+out|zoom\s+back\s+out|reset\s+zoom|return\s+to\s+(?:the\s+)?normal(?:\s+view)?|normal\s+view)$/.test(command)) {
+      this.cameraZoomTarget = null;
+      this.voiceStatus = 'Back to the normal view.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    const zoomCommand = command.match(/^(?:please\s+)?zoom\s+(?:in\s+)?(?:on|onto|into|at)\s+(.+?)(?:\s+please)?$/);
+    if (zoomCommand) {
+      const target = this.cameraZoomTargetFor(zoomCommand[1]);
+      if (target) {
+        this.cameraZoomTarget = target;
+        this.voiceStatus = `Zooming in on ${this.cameraZoomLabel.toLowerCase()}. Say “zoom out” to return to the normal view.`;
+      } else {
+        this.voiceStatus = 'I can zoom in on your face, upper body, waist, arms, legs, shoes, or full body.';
+      }
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (this.pendingArchiveSave) {
+      this.handleArchiveSaveDestination(command);
+      return;
+    }
+
     if (this.pendingVoiceQuestion && this.isYes(command)) {
       this.answerVoiceQuestion(true);
       return;
@@ -934,22 +1317,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
-
-    if (/^(?:open|show|display)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
-      this.informationPanelOpen = true;
-      this.voiceStatus = 'Information panel opened.';
-      this.speak(this.voiceStatus);
-      return;
-    }
-
-    if (/^(?:close|hide|dismiss)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
-      this.informationPanelOpen = false;
-      this.archivePanelOpen = false;
-      this.closeRecommendations();
-      this.voiceStatus = 'Information panel closed.';
-      this.speak(this.voiceStatus);
-      return;
-    }
+    this.pendingVoiceResponseExpiresAt = 0;
 
     if (/^(?:remove|close|hide|dismiss|clear)\s+(?:the\s+)?recommendations?$/.test(command)) {
       this.closeRecommendations();
@@ -962,14 +1330,50 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       this.informationPanelOpen = true;
       this.archivePanelOpen = true;
       this.closeRecommendations();
+      this.openArchiveView('items');
       this.refreshArchiveItems();
-      this.voiceStatus = 'My archive opened.';
+      return;
+    }
+
+    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?outfits$/.test(command)) {
+      this.informationPanelOpen = true;
+      this.archivePanelOpen = true;
+      this.closeRecommendations();
+      this.openArchiveView('outfits');
+      this.refreshArchiveItems();
+      return;
+    }
+
+    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?boards$/.test(command)) {
+      this.informationPanelOpen = true;
+      this.archivePanelOpen = true;
+      this.openArchiveView('boards');
+      this.closeRecommendations();
+      this.refreshArchiveItems();
+      this.voiceStatus = !this.archiveItemsLoaded
+        ? 'Loading your archive boards…'
+        : this.archiveBoards.length
+        ? `Your boards are open. Say “open ${this.archiveBoards[0].name} board” or choose one from the list.`
+        : 'Your boards are open. Boards you create in My archive on your phone will appear here.';
       this.speak(this.voiceStatus);
       return;
     }
 
+    const boardCommand = command.match(/^(?:open|show|display|browse|view)\s+(?:the\s+)?(.+?)\s+board$/)
+      || command.match(/^(?:open|show|display|browse|view)\s+(?:my\s+)?(?:the\s+)?board\s+(.+)$/);
+    if (boardCommand) {
+      this.informationPanelOpen = true;
+      this.archivePanelOpen = true;
+      this.closeRecommendations();
+      this.openArchiveView('boards');
+      this.openArchiveBoardByName(boardCommand[1]);
+      return;
+    }
+
     if (/^(?:close|hide|dismiss)\s+(?:my\s+)?(?:the\s+)?archive$/.test(command)) {
+      this.clearUnconfirmedArchivePreview();
       this.archivePanelOpen = false;
+      this.pendingArchiveViewPreview = null;
       this.voiceStatus = 'My archive closed.';
       this.speak(this.voiceStatus);
       return;
@@ -991,29 +1395,22 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    if (this.handleVoiceItemCommand(command)) {
+    if (/^(?:please\s+)?(?:save|keep)\s+(?:(?:this|the|my|current)\s+)?(?:look|outfit)(?:\s+(?:in|to)\s+(?:my\s+)?(?:archive|outfits?))?$/.test(command)) {
+      this.beginCurrentOutfitSave();
       return;
     }
 
-    if (/\b(?:save|keep)\s+(?:this|the)\s+(?:look|outfit)\b/.test(command)) {
-      if (!this.itemName || !this.itemImage) {
-        this.voiceStatus = 'Choose an item before saving a look.';
-        this.speak(this.voiceStatus);
-        return;
-      }
-      this.askVoiceQuestion(
-        'Would you like me to save this look? Say yes or no.',
-        () => {
-          this.errorMessage = '';
-          this.saveLook();
-          this.voiceStatus = this.errorMessage || this.statusMessage;
-          this.speak(this.voiceStatus);
-        },
-        () => {
-          this.voiceStatus = 'Okay, I will not save this look.';
-          this.speak(this.voiceStatus);
-        }
-      );
+    const saveItemMatch = command.match(/^(?:please\s+)?save\s+(.+)$/);
+    if (saveItemMatch) {
+      const query = saveItemMatch[1]
+        .replace(/\s+(?:in|to)\s+(?:my\s+)?archive$/, '')
+        .replace(/^(?:the|a|an)\s+/, '')
+        .trim();
+      this.beginArchiveItemSave(query);
+      return;
+    }
+
+    if (this.handleVoiceItemCommand(command)) {
       return;
     }
 
@@ -1031,6 +1428,300 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.voiceStatus = `I heard “${transcript}”, but I do not recognize that command. Try “turn on camera” or “suggest green T-shirts”.`;
     this.speak(this.voiceStatus);
+  }
+
+  private beginCurrentOutfitSave(): void {
+    const items = this.overlayItems.filter(item => String(item.id).trim());
+    const itemIds = [...new Set(items.map(item => String(item.id)))];
+    if (!itemIds.length) {
+      this.voiceStatus = 'There is no outfit on the mirror to save.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    this.beginArchiveSave({
+      kind: 'outfit',
+      itemIds,
+      name: items.map(item => item.name).join(' + ').slice(0, 100)
+    });
+  }
+
+  private beginArchiveItemSave(query: string): void {
+    if (!this.archiveItemsLoaded) {
+      this.pendingArchiveSaveItemQuery = query;
+      this.voiceStatus = 'Loading your archive so I can find that piece…';
+      this.speak(this.voiceStatus);
+      this.refreshArchiveItems();
+      return;
+    }
+
+    const terms = this.getSearchTerms(query);
+    const matches = terms.length
+      ? this.archiveItems.filter(item => this.matchesArchiveItem(item, terms))
+      : [];
+    if (!matches.length) {
+      this.voiceStatus = `I could not find “${query}” in your archive or recommendations.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+    if (matches.length > 1) {
+      this.voiceStatus = `I found several matching pieces: ${matches.map(item => item.name).join(', ')}. Please say the full item name.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    this.beginArchiveSave({ kind: 'item', item: matches[0] });
+  }
+
+  private beginArchiveSave(save: PendingArchiveSave): void {
+    this.pendingArchiveSave = save;
+    this.pendingArchiveSavePrompted = false;
+    this.pendingArchiveSaveDestinationCommand = null;
+    this.pendingVoiceQuestion = null;
+    this.pendingVoiceResponseExpiresAt = 0;
+    this.errorMessage = '';
+    if (!this.archiveItemsLoaded) {
+      this.voiceStatus = 'Loading your archive and boards…';
+      this.speak(this.voiceStatus);
+      this.refreshArchiveItems();
+      return;
+    }
+    this.askArchiveSaveDestination();
+  }
+
+  private askArchiveSaveDestination(): void {
+    const save = this.pendingArchiveSave;
+    if (!save) return;
+
+    const boards = this.archiveBoards.map(board => `“${board.name} board”`);
+    const defaults = save.kind === 'item' ? 'My archive' : 'My Outfits';
+    const destinations = [defaults, ...boards].join(', ');
+    this.voiceQuestion = `Where should I save ${save.kind === 'item' ? save.item.name : 'this outfit'}? Say ${destinations}.`;
+    this.pendingArchiveSavePrompted = true;
+    this.continueListeningForVoiceResponse();
+    this.voiceStatus = this.voiceQuestion;
+    this.speak(this.voiceQuestion);
+  }
+
+  private handleArchiveSaveDestination(command: string): void {
+    const save = this.pendingArchiveSave;
+    if (!save) return;
+    this.pendingVoiceResponseExpiresAt = 0;
+
+    if (/^(?:cancel|never mind|nevermind|forget it|don't save|do not save)$/.test(command)) {
+      this.pendingArchiveSave = null;
+      this.pendingArchiveSavePrompted = false;
+      this.pendingVoiceResponseExpiresAt = 0;
+      this.voiceQuestion = null;
+      this.voiceStatus = 'Okay, I will not save it.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    if (!this.archiveItemsLoaded) {
+      this.pendingArchiveSaveDestinationCommand = command;
+      this.continueListeningForVoiceResponse();
+      this.voiceStatus = 'Still loading your archive. I will use that destination when it is ready.';
+      this.speak(this.voiceStatus);
+      this.refreshArchiveItems();
+      return;
+    }
+
+    const destinationText = command
+      .replace(/^(?:just\s+)?(?:save|keep|put|add|place|choose|select|use)\s+(?:it\s+)?/, '')
+      .replace(/^(?:in|to)\s+/, '')
+      .replace(/^(?:my|the)\s+/, '')
+      .replace(/^board\s+(?:called\s+)?/, '')
+      .replace(/\s+board$/, '')
+      .replace(/\s+please$/, '')
+      .trim();
+    const normalized = this.normalizeArchiveText(destinationText);
+    const defaultDestination = /^(?:archive|pieces|saved pieces)$/.test(normalized)
+      || /^(?:just\s+)?(?:save|keep)\s+it$/.test(command)
+      ? (save.kind === 'item' ? 'archive' : 'outfits')
+      : /^(?:outfits?|my outfits?)$/.test(normalized) && save.kind === 'outfit'
+        ? 'outfits'
+        : null;
+
+    if (defaultDestination) {
+      this.commitArchiveSave(save, { type: defaultDestination });
+      return;
+    }
+
+    if (/^(?:outfits?|my outfits?)$/.test(normalized) && save.kind === 'item') {
+      this.continueListeningForVoiceResponse();
+      this.voiceStatus = 'Pieces can be saved to My archive or to one of your boards.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    const exactMatches = this.archiveBoards.filter(board =>
+      this.normalizeArchiveText(board.name) === normalized
+    );
+    const matches = exactMatches.length
+      ? exactMatches
+      : this.archiveBoards.filter(board => {
+        const name = this.normalizeArchiveText(board.name);
+        return normalized && (name.includes(normalized) || normalized.includes(name));
+      });
+
+    if (matches.length === 1) {
+      this.commitArchiveSave(save, { type: 'board', board: matches[0] });
+      return;
+    }
+    if (matches.length > 1) {
+      this.continueListeningForVoiceResponse();
+      this.voiceStatus = `More than one board matches. Please say the full name: ${matches.map(board => board.name).join(', ')}.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    this.voiceStatus = this.archiveBoards.length
+      ? `I could not find that destination. Say ${save.kind === 'item' ? 'My archive' : 'My Outfits'} or name a board: ${this.archiveBoards.map(board => board.name).join(', ')}.`
+      : `I could not find that destination. Say ${save.kind === 'item' ? 'My archive' : 'My Outfits'}.`;
+    this.continueListeningForVoiceResponse();
+    this.speak(this.voiceStatus);
+  }
+
+  private commitArchiveSave(save: PendingArchiveSave, destination: ArchiveSaveDestination): void {
+    const userId = localStorage.getItem('the-archive-user-id') || 'default';
+    const stateUrl = `${environment.host}/api/archive/state/${encodeURIComponent(userId)}`;
+
+    if (save.kind === 'item') {
+      if (destination.type === 'board') {
+        this.saveArchiveBoardItem(save, destination.board, 'garment', String(save.item.id), stateUrl, userId);
+        return;
+      }
+
+      this.http.post<any>(
+        `${stateUrl}/saved/${encodeURIComponent(String(save.item.id))}`,
+        { active: true }
+      ).subscribe({
+        next: state => this.zone.run(() => {
+          this.likedItemIds = new Set((state?.likedIds || []).map((id: unknown) => String(id)));
+          this.archiveItemIds = new Set([
+            ...(state?.likedIds || []),
+            ...(state?.savedItemIds || []),
+            ...(state?.wardrobeItemIds || [])
+          ].map((id: unknown) => String(id)));
+          this.archiveItems = this.archiveItems.map(item => ({
+            ...item,
+            saved: this.archiveItemIds.has(String(item.id))
+          }));
+          this.sockets.publish('archive:state:update', { userId, state });
+          this.finishArchiveSave(`${save.item.name} saved to My archive.`);
+        }),
+        error: error => this.zone.run(() => this.failArchiveSave(
+          `Could not save ${save.item.name} to My archive: ${this.describeArchiveSaveError(error)}`
+        ))
+      });
+      return;
+    }
+
+    this.http.post<any>(`${stateUrl}/looks`, { itemIds: save.itemIds }).subscribe({
+      next: response => this.zone.run(() => {
+        const outfit = response?.savedOutfit as ArchiveOutfit | undefined;
+        if (!outfit?.id) {
+          this.failArchiveSave('The server did not return the saved outfit. Please try again.');
+          return;
+        }
+        this.archiveOutfits = Array.isArray(response?.outfits)
+          ? response.outfits
+          : [outfit, ...this.archiveOutfits.filter(existing => existing.id !== outfit.id)];
+        this.savedLookKeys = new Set((response?.savedLooks || []).map((look: any) => look.key));
+        this.sockets.publish('archive:state', response);
+
+        if (destination.type === 'board') {
+          this.saveArchiveBoardItem(save, destination.board, 'outfit', outfit.id, stateUrl, userId);
+          return;
+        }
+        this.finishArchiveSave(`${outfit.name} saved to My Outfits.`);
+      }),
+      error: error => this.zone.run(() => this.failArchiveSave(
+        `Could not save this outfit to My Outfits: ${this.describeArchiveSaveError(error)}`
+      ))
+    });
+  }
+
+  private saveArchiveBoardItem(
+    save: PendingArchiveSave,
+    board: ArchiveBoard,
+    entityType: ArchiveBoardItem['entityType'],
+    entityId: string,
+    stateUrl: string,
+    userId: string
+  ): void {
+    const items = board.items?.length
+      ? board.items.map(item => ({ ...item }))
+      : (board.itemIds || []).map((id, position): ArchiveBoardItem => ({
+        entityType: this.archiveOutfits.some(outfit => outfit.id === id)
+          ? 'outfit'
+          : this.archiveItems.some(item => String(item.id) === id) ? 'garment' : 'look',
+        entityId: id,
+        position
+      }));
+    if (items.some(item => item.entityType === entityType && item.entityId === entityId)) {
+      this.finishArchiveSave(save.kind === 'item'
+        ? `${save.item.name} is already in the ${board.name} board.`
+        : `This outfit is already in the ${board.name} board.`);
+      return;
+    }
+
+    const updatedBoard: ArchiveBoard = {
+      ...board,
+      items: [...items, { entityType, entityId, position: items.length }],
+      itemIds: [...new Set([...items.map(item => item.entityId), entityId])]
+    };
+    const updatedBoards = this.archiveBoards.map(current =>
+      current.id === board.id ? updatedBoard : current
+    );
+
+    this.http.put<any>(stateUrl, { boards: updatedBoards }).subscribe({
+      next: state => this.zone.run(() => {
+        this.archiveBoards = Array.isArray(state?.boards) ? state.boards : updatedBoards;
+        this.sockets.publish('archive:state:update', { userId, state });
+        this.finishArchiveSave(save.kind === 'item'
+          ? `${save.item.name} saved to the ${board.name} board.`
+          : `Outfit saved to the ${board.name} board and My Outfits.`);
+      }),
+      error: error => this.zone.run(() => this.failArchiveSave(save.kind === 'outfit'
+        ? `The outfit is saved to My Outfits, but could not be added to the ${board.name} board: ${this.describeArchiveSaveError(error)}`
+        : `Could not save ${save.item.name} to the ${board.name} board: ${this.describeArchiveSaveError(error)}`
+      ))
+    });
+  }
+
+  private finishArchiveSave(message: string): void {
+    this.pendingArchiveSave = null;
+    this.pendingArchiveSavePrompted = false;
+    this.pendingArchiveSaveDestinationCommand = null;
+    this.pendingVoiceResponseExpiresAt = 0;
+    this.voiceQuestion = null;
+    this.statusMessage = message;
+    this.voiceStatus = message;
+    this.speak(message);
+  }
+
+  private failArchiveSave(message: string): void {
+    this.errorMessage = message;
+    this.statusMessage = message;
+    this.voiceStatus = message;
+    if (this.pendingArchiveSave) this.continueListeningForVoiceResponse();
+    this.speak(message);
+  }
+
+  private continueListeningForVoiceResponse(): void {
+    this.pendingVoiceResponseExpiresAt = Date.now() + VOICE_FOLLOW_UP_TIMEOUT;
+  }
+
+  private describeArchiveSaveError(error: unknown): string {
+    if (error && typeof error === 'object' && 'error' in error) {
+      const details = error.error;
+      if (details && typeof details === 'object' && 'message' in details && typeof details.message === 'string') {
+        return details.message;
+      }
+    }
+    return this.describeError(error);
   }
 
   private handleVoiceItemCommand(command: string): boolean {
@@ -1113,12 +1804,14 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
+    this.pendingVoiceResponseExpiresAt = 0;
     (yes ? question.onYes : question.onNo)();
   }
 
   private askVoiceQuestion(prompt: string, onYes: () => void, onNo: () => void): void {
     this.pendingVoiceQuestion = { prompt, onYes, onNo };
     this.voiceQuestion = prompt;
+    this.continueListeningForVoiceResponse();
     this.voiceStatus = 'Waiting for your answer. Say yes or no.';
     this.speak(prompt);
   }
@@ -1150,12 +1843,13 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     this.informationPanelOpen = true;
+    this.clearUnconfirmedArchivePreview();
     this.archivePanelOpen = false;
     this.recommendationPanelOpen = true;
     this.recommendationPreviewItem = null;
     this.recommendationIndex = -1;
     this.voiceStatus = `I found ${this.suggestionItems.length} recommendations for “${query}”.`;
-    this.speak(this.voiceStatus);
+    this.previewRecommendation(this.recommendedArchiveItems[0], 0);
   }
 
   private closeRecommendations(): void {
@@ -1167,12 +1861,99 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.voiceQuestion = null;
   }
 
+  private resolveArchiveBoardItem(boardItem: ArchiveBoardItem): ArchiveSwipeEntry | null {
+    if (boardItem.entityType === 'outfit') {
+      const outfit = this.archiveOutfits.find(item => item.id === boardItem.entityId);
+      if (!outfit) return null;
+      const items = this.archiveItemsForIds(outfit.garmentIds);
+      return {
+        id: `outfit:${outfit.id}`,
+        name: outfit.name,
+        type: 'outfit',
+        image: this.archiveImage(outfit.coverImage) || items[0]?.image || '',
+        detail: `${items.length} ${items.length === 1 ? 'piece' : 'pieces'} · OUTFIT`,
+        items
+      };
+    }
+
+    if (boardItem.entityType === 'look') {
+      const look = this.archiveLooks.find(item => item.id === boardItem.entityId);
+      if (!look) return null;
+      const items = this.archiveItemsForIds(look.itemIds || []);
+      return {
+        id: `look:${look.id}`,
+        name: look.name,
+        type: 'look',
+        image: this.archiveImage(look.image),
+        detail: `${look.designer || 'THE ARCHIVE'} · LOOK`,
+        items
+      };
+    }
+
+    const garment = this.archiveItems.find(item => String(item.id) === boardItem.entityId);
+    return garment ? {
+      id: `garment:${garment.id}`,
+      name: garment.name,
+      type: 'garment',
+      image: garment.image,
+      detail: `${garment.designer || 'THE ARCHIVE'} · ${garment.category}`,
+      items: [garment]
+    } : null;
+  }
+
+  private archiveItemsForIds(ids: string[]): WardrobeItem[] {
+    return [...new Set(ids)]
+      .map(id => this.archiveItems.find(item => String(item.id) === String(id)))
+      .filter((item): item is WardrobeItem => Boolean(item));
+  }
+
+  archiveImage(image?: string): string {
+    if (!image) return '';
+    return image.startsWith('/') ? `${environment.host}${image}` : image;
+  }
+
+  private openArchiveBoardByName(name: string): void {
+    if (!this.archiveItemsLoaded) {
+      this.pendingArchiveBoardCommand = name;
+      this.voiceStatus = 'Loading your archive boards…';
+      this.refreshArchiveItems();
+      return;
+    }
+
+    const query = this.normalizeArchiveText(name);
+    const exactMatches = this.archiveBoards.filter(board =>
+      this.normalizeArchiveText(board.name) === query
+    );
+    const matches = exactMatches.length
+      ? exactMatches
+      : this.archiveBoards.filter(board => {
+        const boardName = this.normalizeArchiveText(board.name);
+        return boardName.includes(query) || query.includes(boardName);
+      });
+
+    if (matches.length === 0) {
+      const available = this.archiveBoards.map(board => board.name);
+      this.voiceStatus = available.length
+        ? `I could not find the ${name} board. Available boards: ${available.join(', ')}.`
+        : 'You do not have any boards yet. Create one in My archive on your phone.';
+      this.speak(this.voiceStatus);
+      return;
+    }
+    if (matches.length > 1) {
+      this.voiceStatus = `I found several matching boards: ${matches.map(board => board.name).join(', ')}. Please say the full board name.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    this.openArchiveBoard(matches[0]);
+  }
+
   previewRecommendation(item: WardrobeItem, index: number): void {
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
     this.recommendationIndex = index;
     this.recommendationPreviewItem = this.toMirrorItem(item);
-    this.gestureFeedback = `Previewing ${item.name}`;
+    this.setGestureFeedback(`Previewing ${item.name}`);
     this.askVoiceQuestion(
       `Would you like to keep ${item.name} in your look? Say yes to replace the current item in that area, or no to restore it.`,
       () => this.keepRecommendation(item),
@@ -1203,7 +1984,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private detectRecommendationSwipe(pose: NormalizedLandmark[], now: number): void {
     const swipeItems = this.archivePanelOpen
-      ? this.myArchiveItems
+      ? this.archiveSwipeEntries.filter(entry => entry.items.length > 0)
       : this.recommendationPanelOpen ? this.recommendedArchiveItems : [];
     if (swipeItems.length === 0) {
       this.swipeGestureTracks.clear();
@@ -1256,63 +2037,41 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private advanceArchiveItem(): void {
-    const items = this.myArchiveItems;
-    if (items.length === 0) {
+    const entries = this.archiveSwipeEntries;
+    if (!entries.some(entry => entry.items.length > 0)) {
       return;
     }
 
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
-    const selectedIndex = items.findIndex(item =>
-      this.isArchiveItemSelected(item) && !this.confirmedArchiveItemIds.has(String(item.id))
+    const selectedIndex = entries.findIndex(entry =>
+      entry.items.some(item =>
+        this.isArchiveItemSelected(item) && !this.confirmedArchiveItemIds.has(String(item.id))
+      )
     );
-    const currentIndex = this.archiveSwipeIndex >= 0 && this.archiveSwipeIndex < items.length
+    const currentIndex = this.archiveSwipeIndex >= 0 && this.archiveSwipeIndex < entries.length
       ? this.archiveSwipeIndex
       : selectedIndex;
     let nextIndex = -1;
-    for (let offset = 1; offset <= items.length; offset += 1) {
-      const candidateIndex = currentIndex < 0 ? offset - 1 : (currentIndex + offset) % items.length;
-      if (!this.confirmedArchiveItemIds.has(String(items[candidateIndex].id))) {
+    for (let offset = 1; offset <= entries.length; offset += 1) {
+      const candidateIndex = currentIndex < 0 ? offset - 1 : (currentIndex + offset) % entries.length;
+      if (candidateIndex !== currentIndex
+        && entries[candidateIndex].items.length > 0
+        && entries[candidateIndex].items.some(item => !this.confirmedArchiveItemIds.has(String(item.id)))) {
         nextIndex = candidateIndex;
         break;
       }
     }
     if (nextIndex < 0) {
-      this.gestureFeedback = 'All archive items are kept in your look. Say “remove” to take one off.';
+      this.gestureFeedback = entries.length === 1
+        ? 'This is the only available archive entry.'
+        : 'All archive items are kept in your look. Say “remove” to take one off.';
       this.voiceStatus = this.gestureFeedback;
       this.speak(this.voiceStatus);
       return;
     }
 
-    this.archiveSwipeIndex = nextIndex;
-    const item = items[nextIndex];
-    const archiveItemIds = new Set(items.map(archiveItem => String(archiveItem.id)));
-    this.selectedItems = this.selectedItems.filter(
-      selected => !archiveItemIds.has(String(selected.id))
-        || this.confirmedArchiveItemIds.has(String(selected.id))
-    );
-    this.selectItem(item);
-    this.askVoiceQuestion(
-      `Would you like to keep ${item.name} in your look? Say yes to keep it, or swipe right to try another item.`,
-      () => {
-        this.confirmedArchiveItemIds.add(String(item.id));
-        this.voiceStatus = `Keeping ${item.name} in your look. Say “remove ${item.name}” to take it off.`;
-        this.speak(this.voiceStatus);
-      },
-      () => {
-        this.removeItemFromLook(String(item.id));
-        this.voiceStatus = `Skipped ${item.name}. Swipe right to try another item.`;
-        this.speak(this.voiceStatus);
-      }
-    );
-    this.gestureFeedback = `Trying on ${item.name}`;
-    if (this.gestureFeedbackTimer !== null) {
-      window.clearTimeout(this.gestureFeedbackTimer);
-    }
-    this.gestureFeedbackTimer = window.setTimeout(() => {
-      this.gestureFeedback = '';
-      this.gestureFeedbackTimer = null;
-    }, 2400);
+    this.previewArchiveEntryAt(nextIndex);
   }
 
   private advanceRecommendation(): void {
@@ -1331,13 +2090,6 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     const item = recommendations[nextIndex];
     this.previewRecommendation(item, nextIndex);
-    if (this.gestureFeedbackTimer !== null) {
-      window.clearTimeout(this.gestureFeedbackTimer);
-    }
-    this.gestureFeedbackTimer = window.setTimeout(() => {
-      this.gestureFeedback = '';
-      this.gestureFeedbackTimer = null;
-    }, 2400);
   }
 
   private selectItem(item: WardrobeItem): void {
@@ -1419,12 +2171,19 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     const userId = localStorage.getItem('the-archive-user-id') || 'default';
     this.archiveRefreshSubscription = forkJoin([
       this.http.get<any[]>(`${environment.host}/api/archive/content?type=garment`),
+      this.http.get<ArchiveLook[]>(`${environment.host}/api/archive/content?type=look`),
       this.http.get<any>(`${environment.host}/api/archive/state/${encodeURIComponent(userId)}`)
     ]).subscribe({
-      next: ([entries, state]) => this.zone.run(() => {
+      next: ([entries, looks, state]) => this.zone.run(() => {
         this.archiveRefreshSubscription = undefined;
         this.archiveItemsLoaded = true;
         this.savedLookKeys = new Set((state?.savedLooks || []).map((look: any) => look.key));
+        this.archiveBoards = Array.isArray(state?.boards) ? state.boards : [];
+        this.archiveOutfits = Array.isArray(state?.outfits) ? state.outfits : [];
+        this.archiveLooks = looks.map((look: any) => ({
+          ...look,
+          image: look.image?.startsWith('/') ? `${environment.host}${look.image}` : look.image
+        }));
         this.likedItemIds = new Set((state?.likedIds || []).map((id: unknown) => String(id)));
         this.archiveItemIds = new Set([
           ...(state?.likedIds || []),
@@ -1437,10 +2196,39 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
           image: item.image?.startsWith('/') ? `${environment.host}${item.image}` : item.image,
           saved: this.archiveItemIds.has(String(item.id))
         }));
+        const pendingArchiveViewPreview = this.pendingArchiveViewPreview;
+        this.pendingArchiveViewPreview = null;
+        if (pendingArchiveViewPreview
+          && this.archivePanelOpen
+          && this.archiveView === pendingArchiveViewPreview) {
+          if (!this.previewInitialArchiveEntry()) {
+            this.voiceStatus = pendingArchiveViewPreview === 'items'
+              ? 'Your archive has no saved pieces yet.'
+              : 'You do not have any saved outfits yet.';
+            this.speak(this.voiceStatus);
+          }
+        }
+        const pendingBoardCommand = this.pendingArchiveBoardCommand;
+        this.pendingArchiveBoardCommand = null;
+        if (pendingBoardCommand) {
+          this.openArchiveBoardByName(pendingBoardCommand);
+        }
         const pendingCommand = this.pendingArchiveVoiceCommand;
         this.pendingArchiveVoiceCommand = null;
         if (pendingCommand) {
           this.handleVoiceItemCommand(pendingCommand);
+        }
+        const pendingSaveItemQuery = this.pendingArchiveSaveItemQuery;
+        this.pendingArchiveSaveItemQuery = null;
+        if (pendingSaveItemQuery) {
+          this.beginArchiveItemSave(pendingSaveItemQuery);
+        }
+        const pendingSaveDestination = this.pendingArchiveSaveDestinationCommand;
+        this.pendingArchiveSaveDestinationCommand = null;
+        if (pendingSaveDestination) {
+          this.handleArchiveSaveDestination(pendingSaveDestination);
+        } else if (this.pendingArchiveSave && !this.pendingArchiveSavePrompted) {
+          this.askArchiveSaveDestination();
         }
         const pendingRecommendationQuery = this.pendingRecommendationQuery;
         this.pendingRecommendationQuery = null;
@@ -1452,7 +2240,12 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         this.archiveRefreshSubscription = undefined;
         this.archiveItemsLoaded = false;
         this.pendingArchiveVoiceCommand = null;
+        this.pendingArchiveBoardCommand = null;
+        this.pendingArchiveViewPreview = null;
         this.archiveItems = [];
+        this.archiveBoards = [];
+        this.archiveOutfits = [];
+        this.archiveLooks = [];
         this.likedItemIds.clear();
         this.archiveItemIds.clear();
         this.voiceStatus = 'Shared archive is unavailable. Check the backend connection.';
@@ -1534,9 +2327,65 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?;:]/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
+  private cameraZoomTargetFor(value: string): CameraZoomTarget | null {
+    const target = value.replace(/^(?:(?:my|the|mes|mon|ma|les|le|la)\s+|l['’]?\s*)/, '').trim();
+    const targets: Record<string, CameraZoomTarget> = {
+      face: 'face',
+      head: 'face',
+      eyes: 'face',
+      glasses: 'face',
+      visage: 'face',
+      tete: 'face',
+      yeux: 'face',
+      'upper body': 'upperBody',
+      chest: 'upperBody',
+      torso: 'upperBody',
+      shirt: 'upperBody',
+      top: 'upperBody',
+      jacket: 'upperBody',
+      coat: 'upperBody',
+      poitrine: 'upperBody',
+      torse: 'upperBody',
+      waist: 'waist',
+      hips: 'waist',
+      taille: 'waist',
+      hanches: 'waist',
+      arms: 'arms',
+      hands: 'arms',
+      bras: 'arms',
+      mains: 'arms',
+      legs: 'legs',
+      'lower body': 'legs',
+      trousers: 'legs',
+      pants: 'legs',
+      jeans: 'legs',
+      skirt: 'legs',
+      jambes: 'legs',
+      pantalon: 'legs',
+      pantalons: 'legs',
+      jupe: 'legs',
+      shoe: 'shoes',
+      shoes: 'shoes',
+      foot: 'shoes',
+      feet: 'shoes',
+      chaussure: 'shoes',
+      chaussures: 'shoes',
+      pied: 'shoes',
+      pieds: 'shoes',
+      body: 'body',
+      'full body': 'body',
+      corps: 'body',
+      'corps entier': 'body'
+    };
+    return targets[target] ?? null;
+  }
+
   private toEnglishVoiceCommand(command: string): string {
     if (/^(oui|ouais|exactement|c est ca)$/.test(command)) return 'yes';
     if (/^(non|nan)$/.test(command)) return 'no';
+    if (/^(?:dezoome|dezoomer|dezoom|dezoomez|reviens? a la normale|retour a la normale)$/.test(command)) return 'zoom out';
+    const frenchZoom = command.match(/^(?:zoom|zoome|zoomer)\s+(?:sur|vers)\s+(.+)$/);
+    if (frenchZoom) return `zoom on ${frenchZoom[1]}`;
     if (/\b(?:demarre|active|allume|lance)\b.*\b(?:camera|miroir)\b/.test(command)) return 'turn on camera';
     if (/\b(?:arrete|eteins|desactive|coupe)\b.*\b(?:camera|miroir)\b/.test(command)) return 'turn off camera';
     if (/\b(?:sauvegarde|enregistre)\b.*\b(?:look|tenue|ensemble)\b/.test(command)) return 'save this look';
@@ -1607,6 +2456,56 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       runningMode: 'VIDEO',
       numPoses: 1
     });
+  }
+
+  private cameraZoomCenter(): Point {
+    const fallback: Record<CameraZoomTarget, Point> = {
+      face: { x: this.videoWidth / 2, y: this.videoHeight * 0.16 },
+      upperBody: { x: this.videoWidth / 2, y: this.videoHeight * 0.36 },
+      waist: { x: this.videoWidth / 2, y: this.videoHeight * 0.55 },
+      arms: { x: this.videoWidth / 2, y: this.videoHeight * 0.48 },
+      legs: { x: this.videoWidth / 2, y: this.videoHeight * 0.74 },
+      shoes: { x: this.videoWidth / 2, y: this.videoHeight * 0.92 },
+      body: { x: this.videoWidth / 2, y: this.videoHeight / 2 }
+    };
+    const target = this.cameraZoomTarget;
+    if (!target) return fallback.body;
+
+    const average = (indices: number[]): Point | null => {
+      const points = indices.map(index => this.posePoint(index)).filter((point): point is Point => point !== null);
+      if (!points.length) return null;
+      return {
+        x: points.reduce((sum, point) => sum + point.x, 0) / points.length,
+        y: points.reduce((sum, point) => sum + point.y, 0) / points.length
+      };
+    };
+
+    switch (target) {
+      case 'face':
+        return this.posePoint(0) ?? this.facePoint(1) ?? fallback.face;
+      case 'upperBody': {
+        const shoulders = average([11, 12]);
+        const hips = average([23, 24]);
+        if (shoulders && hips) {
+          return {
+            x: (shoulders.x + hips.x) / 2,
+            y: shoulders.y + (hips.y - shoulders.y) * 0.3
+          };
+        }
+        return shoulders ?? fallback.upperBody;
+      }
+      case 'waist':
+        return average([23, 24]) ?? fallback.waist;
+      case 'arms':
+        return average([11, 12, 13, 14, 15, 16]) ?? fallback.arms;
+      case 'legs':
+        return average([23, 24, 25, 26, 27, 28]) ?? fallback.legs;
+      case 'shoes':
+        return average([27, 28, 31, 32]) ?? fallback.shoes;
+      case 'body':
+        return average([11, 12, 23, 24, 25, 26, 27, 28]) ?? fallback.body;
+    }
+    return fallback.body;
   }
 
   private detectFrame = (): void => {

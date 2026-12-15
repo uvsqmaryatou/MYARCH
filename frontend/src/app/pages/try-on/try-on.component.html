@@ -11,8 +11,8 @@
 
   <div class="try-on-layout">
     <section class="camera-panel" aria-label="Webcam preview">
-      <div class="camera-stage">
-        <div class="camera-live-layer">
+      <div class="camera-stage" #cameraStage>
+        <div class="camera-live-layer" [style.transform]="cameraTransform">
           <video #cameraVideo autoplay muted playsinline aria-label="Live webcam feed"></video>
           <svg
             class="try-on-overlay"
@@ -70,7 +70,10 @@
           <span class="camera-status-dot"></span>
           {{ faceDetected || bodyDetected ? 'TRACKING ACTIVE' : 'SEARCHING FOR FACE / BODY' }}
         </div>
-        <div class="camera-gesture-hint" *ngIf="cameraActive && (archivePanelOpen ? myArchiveItems.length > 0 : recommendationPanelOpen && recommendedArchiveItems.length > 0)" aria-live="polite">
+        <div class="camera-zoom-indicator" *ngIf="cameraZoomTarget" role="status" aria-live="polite">
+          ZOOM · {{ cameraZoomLabel }}
+        </div>
+        <div class="camera-gesture-hint" *ngIf="cameraActive && (archivePanelOpen ? archiveSwipeEntries.length > 0 : recommendationPanelOpen && recommendedArchiveItems.length > 0)" aria-live="polite">
           {{ gestureFeedback || (gestureHandDetected ? archivePanelOpen ? 'Hand detected — swipe right to try the next archive item.' : 'Hand detected — swipe right to preview the next recommendation.' : 'Show your wrist in the camera, then swipe right.') }}
         </div>
         <div class="voice-captions" *ngIf="cameraActive && voiceSupported" role="status" aria-live="polite">
@@ -88,7 +91,7 @@
             <p class="mirror-guidance" *ngIf="cameraActive && !faceDetected && !bodyDetected">Stand in the center of the frame.</p>
           </div>
         </div>
-        <p class="camera-privacy">Video stays in your browser. It is never sent or recorded.</p>
+        <p class="camera-privacy">Video stays in your browser; it is never uploaded or recorded. Spoken commands may be processed by your browser's speech service.</p>
         <p class="mirror-error" *ngIf="errorMessage" role="alert">{{ errorMessage }}</p>
       </div>
     </section>
@@ -126,26 +129,74 @@
 
       <section class="mirror-archive" aria-label="My archive" *ngIf="archivePanelOpen">
         <div class="mirror-archive-heading">
-          <div><p class="try-on-kicker">MY ARCHIVE</p><strong>Saved and liked pieces</strong></div>
-          <span>{{ myArchiveItems.length }} pieces</span>
+          <div><p class="try-on-kicker">MY ARCHIVE</p><strong>{{ archiveView === 'board' ? (activeArchiveBoard?.name || 'Selected board') : archiveView === 'outfits' ? 'Saved outfits' : archiveView === 'boards' ? 'Your boards' : 'Saved and liked pieces' }}</strong></div>
+          <span>{{ archiveView === 'board' ? archiveSwipeEntries.length + ' entries' : archiveView === 'outfits' ? archiveOutfits.length + ' outfits' : archiveView === 'boards' ? archiveBoards.length + ' boards' : myArchiveItems.length + ' pieces' }}</span>
         </div>
-        <p class="mirror-archive-hint">{{ cameraActive ? 'Swipe right to preview the next item, say “yes” to keep it, or select one below.' : 'Enable the camera to swipe through archive items, or select one below.' }}</p>
-        <div class="mirror-archive-list">
+        <nav class="mirror-archive-tabs" aria-label="Archive sections">
+          <button type="button" [class.active]="archiveView === 'items'" (click)="openArchiveView('items')">MY PIECES</button>
+          <button type="button" [class.active]="archiveView === 'outfits'" (click)="openArchiveView('outfits')">MY OUTFITS <span>{{ archiveOutfits.length }}</span></button>
+          <button type="button" [class.active]="archiveView === 'boards' || archiveView === 'board'" (click)="openArchiveView('boards')">MY BOARDS <span>{{ archiveBoards.length }}</span></button>
+        </nav>
+        <p class="mirror-archive-hint" *ngIf="archiveView === 'items'">{{ archiveSwipeEntries.length ? cameraActive ? 'The current saved piece is on you. Swipe right to preview the next one, or say “yes” to keep it.' : 'The current saved piece is selected as your preview. Enable the camera to see it on you, or swipe right to browse.' : cameraActive ? 'Choose a saved piece below. Your boards are listed here too.' : 'Enable the camera to swipe through saved pieces, or choose one below. Your boards are listed here too.' }}</p>
+        <p class="mirror-archive-hint" *ngIf="archiveView === 'outfits'">{{ archiveSwipeEntries.length ? cameraActive ? 'The current saved outfit is on you. Swipe right to preview the next one, or say “yes” to keep it.' : 'The current saved outfit is selected as your preview. Enable the camera to see it on you, or swipe right to browse.' : cameraActive ? 'Choose a saved outfit below.' : 'Enable the camera to swipe through saved outfits, or select one below.' }}</p>
+        <p class="mirror-archive-hint" *ngIf="archiveView === 'boards'">Choose a board or say “open [board name] board”. Its pieces and outfits will be available to swipe through.</p>
+        <p class="mirror-archive-hint" *ngIf="archiveView === 'board'">{{ cameraActive ? 'Swipe right to preview the next item or outfit in this board. Say “yes” to keep it, or choose one below.' : 'Enable the camera to swipe through this board, or select one below.' }}</p>
+
+        <section class="mirror-archive-boards" *ngIf="archiveView === 'items' || archiveView === 'boards'" aria-label="Your boards">
+          <div class="mirror-archive-subheading"><strong>YOUR BOARDS</strong><span>Say “open [name] board”</span></div>
+          <div class="mirror-archive-board-list" *ngIf="archiveBoards.length">
+            <button class="mirror-archive-board" type="button" *ngFor="let board of archiveBoards" (click)="openArchiveBoard(board)">
+              <img *ngIf="board.coverImage" [src]="archiveImage(board.coverImage)" [alt]="''">
+              <span class="mirror-archive-board-copy"><strong>{{ board.name }}</strong><small>{{ board.items?.length || board.itemIds?.length || 0 }} {{ (board.items?.length || board.itemIds?.length || 0) === 1 ? 'entry' : 'entries' }}</small></span>
+              <span class="mirror-archive-action">OPEN</span>
+            </button>
+          </div>
+          <p class="mirror-archive-empty" *ngIf="archiveBoards.length === 0">Boards you create in My archive on your phone will appear here.</p>
+        </section>
+
+        <div class="mirror-archive-list" *ngIf="archiveView === 'items'">
           <button
             class="mirror-archive-item"
             [class.selected]="isArchiveItemSelected(item)"
+            [class.is-active]="archiveSwipeIndex === index"
+            [attr.aria-label]="isArchiveItemSelected(item) ? 'Remove ' + item.name + ' from your current look' : 'Try on ' + item.name"
             type="button"
-            *ngFor="let item of myArchiveItems"
+            *ngFor="let item of myArchiveItems; let index = index"
             (click)="selectArchiveItem(item)">
             <img [src]="item.image" [alt]="item.name">
             <span class="mirror-archive-copy">
               <strong>{{ item.name }}</strong>
               <small>{{ item.designer }} · {{ item.category }}</small>
             </span>
-            <span class="mirror-archive-action">{{ isArchiveItemSelected(item) ? 'REMOVE' : 'ADD' }}</span>
+            <span class="mirror-archive-action" [class.is-on-you]="isArchiveItemSelected(item)">{{ isArchiveItemSelected(item) ? 'ON YOU' : 'TRY ON' }}</span>
           </button>
           <p class="mirror-archive-empty" *ngIf="myArchiveItems.length === 0">Like or save pieces in My archive to find them here.</p>
         </div>
+
+        <div class="mirror-archive-list" *ngIf="archiveView === 'outfits'">
+          <button class="mirror-archive-item" [class.selected]="archiveEntryIsSelected(entry)" [class.is-active]="archiveSwipeIndex === index" [attr.aria-label]="archiveEntryIsSelected(entry) ? 'Remove ' + entry.name + ' from your current look' : 'Try on ' + entry.name" type="button" *ngFor="let entry of archiveSwipeEntries; let index = index" (click)="selectArchiveEntry(entry, index)">
+            <img [src]="entry.image || (entry.items.length ? entry.items[0].image : '')" [alt]="entry.name">
+            <span class="mirror-archive-copy"><strong>{{ entry.name }}</strong><small>OUTFIT · {{ entry.detail }}</small></span>
+            <span class="mirror-archive-action" [class.is-on-you]="archiveEntryIsSelected(entry)">{{ archiveEntryIsSelected(entry) ? 'ON YOU' : entry.items.length ? 'TRY ON' : 'UNAVAILABLE' }}</span>
+          </button>
+          <p class="mirror-archive-empty" *ngIf="archiveOutfits.length === 0">Create or save an outfit in My archive on your phone to find it here.</p>
+        </div>
+
+        <section class="mirror-archive-board-detail" *ngIf="archiveView === 'board' && activeArchiveBoard as board">
+          <div class="mirror-archive-subheading">
+            <button type="button" (click)="openArchiveView('items')">← ALL PIECES</button>
+            <span>{{ archiveSwipeEntries.length }} {{ archiveSwipeEntries.length === 1 ? 'entry' : 'entries' }}</span>
+          </div>
+          <p class="mirror-archive-board-description" *ngIf="board.description">{{ board.description }}</p>
+          <div class="mirror-archive-list">
+            <button class="mirror-archive-item" [class.selected]="archiveEntryIsSelected(entry)" [class.is-active]="archiveSwipeIndex === index" [attr.aria-label]="archiveEntryIsSelected(entry) ? 'Remove ' + entry.name + ' from your current look' : 'Try on ' + entry.name" type="button" *ngFor="let entry of archiveSwipeEntries; let index = index" (click)="selectArchiveEntry(entry, index)">
+              <img [src]="entry.image || (entry.items.length ? entry.items[0].image : '')" [alt]="entry.name">
+              <span class="mirror-archive-copy"><strong>{{ entry.name }}</strong><small>{{ entry.detail }}</small></span>
+              <span class="mirror-archive-action" [class.is-on-you]="archiveEntryIsSelected(entry)">{{ archiveEntryIsSelected(entry) ? 'ON YOU' : entry.items.length ? 'TRY ON' : 'UNAVAILABLE' }}</span>
+            </button>
+            <p class="mirror-archive-empty" *ngIf="archiveSwipeEntries.length === 0">This board has no available items yet.</p>
+          </div>
+        </section>
       </section>
 
       <section
@@ -156,7 +207,7 @@
         aria-label="Recommended pieces">
         <div class="mirror-recommendations-heading">
           <p class="try-on-kicker">RECOMMENDED PIECES</p>
-          <span>{{ cameraActive ? 'Swipe right to preview the next piece; your look stays unchanged' : 'Enable the camera to swipe through recommendations' }}</span>
+          <span>{{ cameraActive ? 'The current recommendation is on you. Swipe right to preview the next; say “yes” to keep it.' : 'The current recommendation is selected. Enable the camera to see it on you, or swipe right to browse.' }}</span>
         </div>
         <button
           class="mirror-recommendation-item"
@@ -166,23 +217,10 @@
           (click)="previewRecommendation(item, index)">
           <img [src]="item.image" [alt]="item.name">
           <span><strong>{{ item.name }}</strong><small>{{ item.designer }} · {{ item.category }}<ng-container *ngIf="item.color"> · {{ item.color }}</ng-container></small></span>
-          <i>TRY ON</i>
+          <i [class.is-on-you]="isRecommendationOnMirror(item)">{{ isRecommendationOnMirror(item) ? 'ON YOU' : 'TRY ON' }}</i>
         </button>
       </section>
 
-      <section class="voice-control" aria-label="Voice controls">
-        <div class="voice-control-heading">
-          <div>
-            <p class="try-on-kicker">VOICE MIRROR</p>
-            <strong>{{ voiceListening ? 'Listening' : voiceSupported ? 'Starts with the camera' : 'Unavailable in this browser' }}</strong>
-          </div>
-        </div>
-        <p class="voice-status" aria-live="polite">{{ voiceStatus }}</p>
-        <p class="voice-examples">Voice listening starts with the camera and stops with it. Start every spoken command with “mirror”. After a swipe, say “yes” to keep an item or “no” to skip it; say “mirror remove [item name]” to take a kept item off.</p>
-        <p class="voice-question" *ngIf="voiceQuestion" aria-live="assertive">{{ voiceQuestion }}</p>
-        <p class="voice-transcript" *ngIf="lastVoiceCommand">Heard: “{{ lastVoiceCommand }}”</p>
-        <p class="voice-privacy">The microphone is active while the camera is on. Your browser’s speech service may process voice input online.</p>
-      </section>
     </aside>
   </div>
 </main>
