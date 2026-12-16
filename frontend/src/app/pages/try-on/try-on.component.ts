@@ -98,7 +98,9 @@ interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
 
-type SpeechRecognitionResultLike = ArrayLike<SpeechRecognitionAlternativeLike>;
+interface SpeechRecognitionResultLike extends ArrayLike<SpeechRecognitionAlternativeLike> {
+  isFinal: boolean;
+}
 
 interface SpeechRecognitionEventLike extends Event {
   results: ArrayLike<SpeechRecognitionResultLike>;
@@ -184,8 +186,12 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   informationPosition: InformationPosition = 'right';
   archivePanelOpen = false;
   archiveView: 'items' | 'outfits' | 'boards' | 'board' = 'items';
+  archiveCategoryBrowseKind: OverlayKind | null = null;
+  archiveCategoryBrowseLabel = '';
+  categorySuggestionIndex = 0;
   archiveBoards: ArchiveBoard[] = [];
   archiveOutfits: ArchiveOutfit[] = [];
+  activeArchiveOutfitId: string | null = null;
   archiveLooks: ArchiveLook[] = [];
   activeArchiveBoardId: string | null = null;
   recommendationPanelOpen = false;
@@ -226,6 +232,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private pendingArchiveSavePrompted = false;
   private pendingArchiveVoiceCommand: string | null = null;
   private pendingArchiveBoardCommand: string | null = null;
+  private pendingCategoryBrowsePreview = false;
+  private categoryCommitInProgress = false;
+  private archiveCategoryOriginalItemId: string | null = null;
+  private archiveCategoryBaseSelectedItems: MirrorItem[] = [];
+  private archiveCategoryBaseConfirmedIds = new Set<string>();
   private pendingArchiveViewPreview: 'items' | 'outfits' | null = null;
   private pendingRecommendationQuery: string | null = null;
   private wakeWordExpiresAt = 0;
@@ -678,6 +689,30 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return this.archiveItems.filter(item => this.archiveItemIds.has(String(item.id)));
   }
 
+  get displayedArchiveItems(): WardrobeItem[] {
+    if (!this.archiveCategoryBrowseKind) return this.myArchiveItems;
+    return this.myArchiveItems.filter(item =>
+      String(item.id) !== this.archiveCategoryOriginalItemId
+      && this.overlayKindForItem(this.toMirrorItem(item)) === this.archiveCategoryBrowseKind
+    );
+  }
+
+  get categorySuggestionEntries(): ArchiveSwipeEntry[] {
+    const kind = this.archiveCategoryBrowseKind;
+    if (!kind) return [];
+    return this.myArchiveItems
+      .filter(item => String(item.id) !== this.archiveCategoryOriginalItemId
+        && this.overlayKindForItem(this.toMirrorItem(item)) === kind)
+      .map(item => ({
+        id: `category:${item.id}`,
+        name: item.name,
+        type: 'garment' as const,
+        image: item.image,
+        detail: `${item.designer || 'THE ARCHIVE'} · ${item.category}`,
+        items: [item]
+      }));
+  }
+
   get activeArchiveBoard(): ArchiveBoard | undefined {
     return this.archiveBoards.find(board => board.id === this.activeArchiveBoardId);
   }
@@ -717,7 +752,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (this.archiveView !== 'items') return [];
 
-    return this.myArchiveItems.map(item => ({
+    return this.displayedArchiveItems.map(item => ({
       id: `garment:${item.id}`,
       name: item.name,
       type: 'garment',
@@ -733,9 +768,12 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   openArchiveView(view: 'items' | 'outfits' | 'boards'): void {
+    if (this.categoryCommitInProgress) return;
+    this.endCategoryBrowse();
     this.clearUnconfirmedArchivePreview();
     this.archiveView = view;
     this.activeArchiveBoardId = null;
+    this.activeArchiveOutfitId = null;
     this.archiveSwipeIndex = -1;
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
@@ -755,11 +793,14 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   openArchiveBoard(board: ArchiveBoard): void {
+    if (this.categoryCommitInProgress) return;
+    this.endCategoryBrowse();
     this.clearUnconfirmedArchivePreview();
     this.closeRecommendations();
     this.archivePanelOpen = true;
     this.archiveView = 'board';
     this.activeArchiveBoardId = board.id;
+    this.activeArchiveOutfitId = null;
     this.archiveSwipeIndex = -1;
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
@@ -779,9 +820,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
     this.archiveSwipeIndex = index;
+    this.activeArchiveOutfitId = entry.type === 'outfit' ? entry.id.replace(/^outfit:/, '') : null;
     const entryIds = new Set(entry.items.map(item => String(item.id)));
     const alreadySelected = entry.items.every(item => this.isArchiveItemSelected(item));
     if (alreadySelected) {
+      this.activeArchiveOutfitId = null;
       entryIds.forEach(id => this.confirmedArchiveItemIds.delete(id));
       this.selectedItems = this.selectedItems.filter(item => !entryIds.has(String(item.id)));
       this.refreshCurrentItemAfterArchiveChange();
@@ -800,6 +843,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private previewArchiveEntry(entry: ArchiveSwipeEntry, publish = true): void {
+    const replacesWholeLook = entry.type === 'outfit' || entry.type === 'look';
+    if (replacesWholeLook) {
+      const entryIds = new Set(entry.items.map(item => String(item.id)));
+      this.confirmedArchiveItemIds.forEach(id => {
+        if (!entryIds.has(id)) this.confirmedArchiveItemIds.delete(id);
+      });
+      this.selectedItems = [];
+    }
+
     const browseItemIds = new Set(
       this.archiveSwipeEntries.flatMap(candidate => candidate.items.map(item => String(item.id)))
     );
@@ -838,7 +890,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     if (!entry || entry.items.length === 0) return;
 
     this.archiveSwipeIndex = index;
+    this.activeArchiveOutfitId = entry.type === 'outfit' ? entry.id.replace(/^outfit:/, '') : null;
+    const previouslySelectedItems = [...this.selectedItems];
     const previouslyConfirmedIds = new Set(this.confirmedArchiveItemIds);
+    const replacesWholeLook = entry.type === 'outfit' || entry.type === 'look';
     this.previewArchiveEntry(entry);
     const entryItemIds = entry.items.map(item => String(item.id));
     const description = entry.type === 'outfit' ? `the outfit ${entry.name}` : entry.name;
@@ -852,6 +907,15 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
           this.speak(this.voiceStatus);
         },
         () => {
+          if (replacesWholeLook) {
+            this.selectedItems = previouslySelectedItems;
+            this.confirmedArchiveItemIds = new Set(previouslyConfirmedIds);
+            this.refreshCurrentItemAfterArchiveChange();
+            this.publishMirrorState();
+            this.voiceStatus = `Skipped ${entry.name}. Your previous look has been restored.`;
+            this.speak(this.voiceStatus);
+            return;
+          }
           const rejectedIds = new Set(entryItemIds.filter(id => !previouslyConfirmedIds.has(id)));
           this.selectedItems = this.selectedItems.filter(item => !rejectedIds.has(String(item.id)));
           rejectedIds.forEach(id => this.confirmedArchiveItemIds.delete(id));
@@ -922,6 +986,14 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   selectArchiveItem(item: WardrobeItem): void {
+    if (this.archiveCategoryBrowseKind) {
+      const categoryIndex = this.categorySuggestionEntries.findIndex(entry =>
+        String(entry.items[0]?.id) === String(item.id)
+      );
+      if (categoryIndex >= 0) this.previewCategoryEntryAt(categoryIndex);
+      return;
+    }
+
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
     const archiveIndex = this.myArchiveItems.findIndex(
@@ -1038,6 +1110,23 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         if (this.voiceListening) this.speak(this.voiceStatus);
       }
     }
+  }
+
+  private endCategoryBrowse(): void {
+    if (!this.archiveCategoryBrowseKind || this.categoryCommitInProgress) return;
+    this.selectedItems = [...this.archiveCategoryBaseSelectedItems];
+    this.confirmedArchiveItemIds = new Set(this.archiveCategoryBaseConfirmedIds);
+    this.archiveCategoryBrowseKind = null;
+    this.archiveCategoryBrowseLabel = '';
+    this.archiveCategoryOriginalItemId = null;
+    this.archiveCategoryBaseSelectedItems = [];
+    this.archiveCategoryBaseConfirmedIds.clear();
+    this.pendingCategoryBrowsePreview = false;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.pendingVoiceResponseExpiresAt = 0;
+    this.refreshCurrentItemAfterArchiveChange();
+    this.publishMirrorState();
   }
 
   stopCamera(): void {
@@ -1166,15 +1255,20 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     const recognition = new Recognition();
     recognition.lang = 'en-US';
     recognition.continuous = true;
-    recognition.interimResults = false;
+    recognition.interimResults = true;
     recognition.onresult = event => {
       const firstChangedResult = Number.isInteger(event.resultIndex)
         ? event.resultIndex
         : Math.max(0, event.results.length - 1);
       for (let index = firstChangedResult; index < event.results.length; index += 1) {
-        const transcript = event.results[index]?.[0]?.transcript.trim();
+        const result = event.results[index];
+        const transcript = result?.[0]?.transcript.trim();
         if (transcript) {
-          this.queueVoiceTranscript(transcript);
+          if (result.isFinal) {
+            this.queueVoiceTranscript(transcript);
+          } else if (this.hasWakeWord(transcript)) {
+            this.zone.run(() => this.noteWakeWordDetected());
+          }
         }
       }
     };
@@ -1266,8 +1360,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private handleRecognizedVoice(transcript: string): void {
-    const wakeWordMatch = this.normalizeVoiceText(transcript)
-      .match(/\b(?:hey\s+)?(?:mirror|mirrors|mirros|mira|miroir|mirroir|miror|myr|mir)\b(?:\s+(.*))?/);
+    const wakeWordMatch = this.getWakeWordMatch(transcript);
     if (wakeWordMatch) {
       const command = (wakeWordMatch[1] || '').trim();
       if (!command) {
@@ -1307,6 +1400,23 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     // Keep listening for the wake word without displaying or retaining speech before activation.
     this.lastVoiceCommand = '';
+  }
+
+  private getWakeWordMatch(transcript: string): RegExpMatchArray | null {
+    return this.normalizeVoiceText(transcript)
+      .match(/\b(?:hey\s+)?(?:mirror|mirrors|mirros|mira|miroir|mirroir|miror|myr|mir)\b(?:\s+(.*))?/);
+  }
+
+  private hasWakeWord(transcript: string): boolean {
+    return this.getWakeWordMatch(transcript) !== null;
+  }
+
+  private noteWakeWordDetected(): void {
+    if (Date.now() <= this.wakeWordExpiresAt || Date.now() <= this.voiceCommandContinuationExpiresAt) return;
+    this.lastVoiceCommand = '';
+    this.wakeWordExpiresAt = Date.now() + WAKE_WORD_TIMEOUT;
+    this.voiceCommandContinuationExpiresAt = 0;
+    this.voiceStatus = 'Wake word heard. Say your command now.';
   }
 
   private handleVoiceCommand(transcript: string, heardTranscript = transcript): void {
@@ -1369,6 +1479,16 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
+    if (this.archiveCategoryBrowseKind && /^(?:never\s+mind|nevermind|cancel|dismiss|remove\s+suggestions|clear\s+suggestions)$/.test(command)) {
+      this.cancelCategoryBrowse();
+      return;
+    }
+
+    if (this.archiveCategoryBrowseKind && this.isYes(command)) {
+      this.commitCategorySuggestion();
+      return;
+    }
+
     if (this.pendingVoiceQuestion && this.isYes(command)) {
       this.answerVoiceQuestion(true);
       return;
@@ -1408,7 +1528,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?boards$/.test(command)) {
+    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?boards$/.test(command)
+      || /^(?:browse|view|go)\s+(?:through\s+)?(?:my\s+)?(?:the\s+)?boards$/.test(command)) {
       this.informationPanelOpen = true;
       this.archivePanelOpen = true;
       this.openArchiveView('boards');
@@ -1423,8 +1544,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    const boardCommand = command.match(/^(?:open|show|display|browse|view)\s+(?:the\s+)?(.+?)\s+board$/)
-      || command.match(/^(?:open|show|display|browse|view)\s+(?:my\s+)?(?:the\s+)?board\s+(.+)$/);
+    const boardCommand = command.match(/^(?:open|show|display|browse|view)\s+(?:(?:my|the)\s+)?(.+?)\s+board(?:\s+please)?$/)
+      || command.match(/^(?:open|show|display|browse|view)\s+(?:my\s+)?(?:the\s+)?board\s+(?:(?:called|named)\s+)?(.+?)(?:\s+please)?$/);
     if (boardCommand) {
       this.informationPanelOpen = true;
       this.archivePanelOpen = true;
@@ -1434,7 +1555,14 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
+    const categoryBrowse = this.archiveCategoryRequest(command);
+    if (categoryBrowse) {
+      this.beginCategoryBrowse(categoryBrowse.kind, categoryBrowse.label);
+      return;
+    }
+
     if (/^(?:close|hide|dismiss)\s+(?:my\s+)?(?:the\s+)?archive$/.test(command)) {
+      this.endCategoryBrowse();
       this.clearUnconfirmedArchivePreview();
       this.archivePanelOpen = false;
       this.pendingArchiveViewPreview = null;
@@ -1881,6 +2009,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private searchArchive(query: string): void {
+    this.endCategoryBrowse();
     if (!this.archiveItemsLoaded) {
       this.pendingRecommendationQuery = query;
       this.voiceStatus = 'Loading matching archive items…';
@@ -2012,6 +2141,64 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.openArchiveBoard(matches[0]);
   }
 
+  private beginCategoryBrowse(kind: OverlayKind, label: string): void {
+    this.endCategoryBrowse();
+    this.clearUnconfirmedArchivePreview();
+    this.closeRecommendations();
+    this.informationPanelOpen = true;
+    this.archivePanelOpen = true;
+    this.categorySuggestionIndex = 0;
+    this.archiveCategoryBrowseKind = kind;
+    this.archiveCategoryBrowseLabel = label;
+    const currentItem = this.selectedItems.find(item => this.overlayKindForItem(item) === kind);
+    this.archiveCategoryOriginalItemId = currentItem ? String(currentItem.id) : null;
+    this.archiveCategoryBaseSelectedItems = [...this.selectedItems];
+    this.archiveCategoryBaseConfirmedIds = new Set(this.confirmedArchiveItemIds);
+
+    if (!this.archiveItemsLoaded) {
+      this.pendingCategoryBrowsePreview = true;
+      this.voiceStatus = `Loading your ${label} from My Pieces…`;
+      this.refreshArchiveItems();
+      return;
+    }
+    this.previewInitialCategoryCandidate();
+  }
+
+  private previewInitialCategoryCandidate(): void {
+    const entries = this.categorySuggestionEntries;
+    if (!entries.length) {
+      this.voiceStatus = `There are no other ${this.archiveCategoryBrowseLabel} in My Pieces.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+    this.previewCategoryEntryAt(0);
+  }
+
+  private archiveCategoryRequest(command: string): { kind: OverlayKind; label: string } | null {
+    const match = command.match(/^(?:(?:let me|i want to|can i)\s+)?(?:browse|look|shop|try|see|show|find)\s+(?:(?:through|for|among)\s+)?(?:(?:the|other|different|some|available|my)\s+)*(t\s*shirts?|tshirts?|pants?|trousers?|jeans|shorts|skirts?|bottoms|shirts?|tops?|blouses?|sweaters?|knits?|jackets?|coats?|outerwear|dresses?|gowns?|shoes|boots?|sneakers?|bags?|glasses|frames|accessories)(?:\s+(?:from|in)\s+my\s+pieces)?(?:\s+for\s+(?:this|the)\s+outfit)?$/);
+    const category = match?.[1];
+    if (!category) return null;
+    if (/^(pants?|trousers?|jeans|shorts|skirts?|bottoms)$/.test(category)) return { kind: 'bottom', label: 'pants' };
+    if (/^(t\s*shirts?|tshirts?|shirts?|tops?|blouses?|sweaters?|knits?)$/.test(category)) return { kind: 'top', label: 'shirts' };
+    if (/^(jackets?|coats?|outerwear)$/.test(category)) return { kind: 'outerwear', label: 'jackets' };
+    if (/^(dresses?|gowns?)$/.test(category)) return { kind: 'dress', label: 'dresses' };
+    if (/^(shoes|boots?|sneakers?)$/.test(category)) return { kind: 'shoes', label: 'shoes' };
+    if (/^bags?$/.test(category)) return { kind: 'bag', label: 'bags' };
+    if (/^(glasses|frames)$/.test(category)) return { kind: 'glasses', label: 'glasses' };
+    if (/^accessories$/.test(category)) return { kind: 'accessory', label: 'accessories' };
+    return null;
+  }
+
+  chooseCategorySuggestion(index: number): void {
+    this.previewCategoryEntryAt(index);
+  }
+
+  cancelCategoryBrowse(): void {
+    this.endCategoryBrowse();
+    this.voiceStatus = 'Category suggestions dismissed. Your saved outfit is unchanged.';
+    this.speak(this.voiceStatus);
+  }
+
   previewRecommendation(item: WardrobeItem, index: number): void {
     this.pendingVoiceQuestion = null;
     this.voiceQuestion = null;
@@ -2048,7 +2235,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
   private detectRecommendationSwipe(pose: NormalizedLandmark[], now: number): void {
     this.detectRaisedHandGesture(pose, now);
-    const swipeItems = this.archivePanelOpen
+    const swipeItems = this.archiveCategoryBrowseKind
+      ? this.categorySuggestionEntries.filter(entry => entry.items.length > 0)
+      : this.archivePanelOpen
       ? this.archiveSwipeEntries.filter(entry => entry.items.length > 0)
       : this.recommendationPanelOpen ? this.recommendedArchiveItems : [];
     if (swipeItems.length === 0) {
@@ -2129,6 +2318,11 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private advanceArchiveItem(): void {
+    if (this.archiveCategoryBrowseKind) {
+      this.advanceCategoryBrowse();
+      return;
+    }
+
     const entries = this.archiveSwipeEntries;
     if (!entries.some(entry => entry.items.length > 0)) {
       return;
@@ -2164,6 +2358,175 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
 
     this.previewArchiveEntryAt(nextIndex);
+  }
+
+  private advanceCategoryBrowse(): void {
+    const entries = this.categorySuggestionEntries;
+    if (entries.length <= 1) {
+      this.gestureFeedback = `No other ${this.archiveCategoryBrowseLabel} are available in My Pieces.`;
+      this.voiceStatus = this.gestureFeedback;
+      return;
+    }
+    const nextIndex = (this.categorySuggestionIndex + 1) % entries.length;
+    this.previewCategoryEntryAt(nextIndex);
+  }
+
+  private previewCategoryEntryAt(index: number): void {
+    const entry = this.categorySuggestionEntries[index];
+    const item = entry?.items[0];
+    const kind = this.archiveCategoryBrowseKind;
+    if (!entry || !item || !kind) return;
+
+    this.categorySuggestionIndex = index;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.pendingVoiceResponseExpiresAt = 0;
+    this.recommendationPreviewItem = null;
+
+    const candidate = this.toMirrorItem(item);
+    const candidateId = String(candidate.id);
+    const candidateAlreadyCommitted = this.archiveCategoryBaseSelectedItems.some(
+      selected => String(selected.id) === candidateId
+    ) && this.archiveCategoryBaseConfirmedIds.has(candidateId);
+    this.selectedItems = this.selectedItems.filter(selected => {
+      if (this.overlayKindForItem(selected) !== kind) return true;
+      if (String(selected.id) !== candidateId) this.confirmedArchiveItemIds.delete(String(selected.id));
+      return false;
+    });
+    if (!candidateAlreadyCommitted) this.confirmedArchiveItemIds.delete(candidateId);
+    this.selectedItems = [...this.selectedItems, candidate];
+    if (candidateAlreadyCommitted) this.confirmedArchiveItemIds.add(candidateId);
+    this.setCurrentItem(candidate);
+    this.publishMirrorState();
+    this.setGestureFeedback(`Previewing ${item.name}`);
+
+    if (candidateAlreadyCommitted) {
+      this.voiceStatus = `${item.name} is already kept in this outfit.`;
+      return;
+    }
+
+    this.askVoiceQuestion(
+      `Replace the ${this.archiveCategoryBrowseLabel} with ${item.name}? Say “change the ${this.archiveCategoryBrowseLabel}” or “keep this ${item.name} for this outfit”. Say “no” to restore the previous outfit.`,
+      () => this.commitCategorySuggestion(candidateId),
+      () => {
+        this.selectedItems = [...this.archiveCategoryBaseSelectedItems];
+        this.confirmedArchiveItemIds = new Set(this.archiveCategoryBaseConfirmedIds);
+        this.refreshCurrentItemAfterArchiveChange();
+        this.publishMirrorState();
+        this.voiceStatus = 'The previous outfit has been restored.';
+        this.speak(this.voiceStatus);
+      }
+    );
+  }
+
+  private commitCategorySuggestion(expectedId?: string): void {
+    if (this.categoryCommitInProgress) return;
+    const kind = this.archiveCategoryBrowseKind;
+    const selected = kind
+      ? this.selectedItems.find(item => this.overlayKindForItem(item) === kind)
+      : undefined;
+    if (!selected || (expectedId && String(selected.id) !== expectedId)) {
+      this.voiceStatus = `Preview a ${this.archiveCategoryBrowseLabel} first, then say “keep this for this outfit”.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+
+    const selectedId = String(selected.id);
+    const activeOutfit = this.activeArchiveOutfitId
+      ? this.archiveOutfits.find(outfit => outfit.id === this.activeArchiveOutfitId)
+      : undefined;
+    if (this.activeArchiveOutfitId && !activeOutfit) {
+      this.restoreCategoryBrowseBase();
+      this.voiceStatus = 'I could not find the saved outfit to update. Your previous look has been restored.';
+      this.statusMessage = this.voiceStatus;
+      this.speak(this.voiceStatus);
+      return;
+    }
+    if (kind && activeOutfit) {
+      const nextGarmentIds: string[] = [];
+      let replacedSlot = false;
+      let replacedFirstGarment = false;
+      for (const garmentId of activeOutfit.garmentIds) {
+        const garment = this.archiveItems.find(item => String(item.id) === String(garmentId));
+        const sameSlot = String(garmentId) === this.archiveCategoryOriginalItemId
+          || (!!garment && this.overlayKindForItem(this.toMirrorItem(garment)) === kind);
+        if (sameSlot) {
+          if (!replacedSlot) {
+            nextGarmentIds.push(selectedId);
+            replacedSlot = true;
+          }
+          if (garmentId === activeOutfit.garmentIds[0]) replacedFirstGarment = true;
+          continue;
+        }
+        nextGarmentIds.push(garmentId);
+      }
+      if (!replacedSlot) nextGarmentIds.push(selectedId);
+
+      const updatedOutfit: ArchiveOutfit = {
+        ...activeOutfit,
+        garmentIds: [...new Set(nextGarmentIds)],
+        coverImage: replacedFirstGarment ? selected.image : activeOutfit.coverImage || selected.image
+      };
+      if (updatedOutfit.garmentIds.join('|') !== activeOutfit.garmentIds.join('|')
+        || updatedOutfit.coverImage !== activeOutfit.coverImage) {
+        this.persistCategoryOutfitReplacement(activeOutfit, updatedOutfit, selectedId);
+        return;
+      }
+    }
+
+    this.finishCategorySuggestionCommit(selectedId);
+  }
+
+  private persistCategoryOutfitReplacement(
+    previousOutfit: ArchiveOutfit,
+    updatedOutfit: ArchiveOutfit,
+    selectedId: string
+  ): void {
+    const userId = localStorage.getItem('the-archive-user-id') || 'default';
+    const outfitUrl = `${environment.host}/api/archive/state/${encodeURIComponent(userId)}/outfits/${encodeURIComponent(previousOutfit.id)}`;
+    this.categoryCommitInProgress = true;
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.pendingVoiceResponseExpiresAt = 0;
+    this.voiceStatus = `Updating ${previousOutfit.name} with the new ${this.archiveCategoryBrowseLabel}…`;
+    this.http.put<ArchiveOutfit>(outfitUrl, updatedOutfit).subscribe({
+      next: savedOutfit => this.zone.run(() => {
+        this.categoryCommitInProgress = false;
+        const saved = { ...updatedOutfit, ...savedOutfit, id: savedOutfit?.id || previousOutfit.id };
+        this.archiveOutfits = this.archiveOutfits.map(outfit => outfit.id === saved.id ? saved : outfit);
+        this.sockets.publish('archive:state', { _id: userId, outfits: this.archiveOutfits });
+        this.finishCategorySuggestionCommit(selectedId);
+      }),
+      error: error => this.zone.run(() => {
+        this.categoryCommitInProgress = false;
+        this.restoreCategoryBrowseBase();
+        this.publishMirrorState();
+        this.voiceStatus = `Could not update ${previousOutfit.name}; the previous outfit has been restored. ${this.describeArchiveSaveError(error)}`;
+        this.statusMessage = this.voiceStatus;
+        this.speak(this.voiceStatus);
+      })
+    });
+  }
+
+  private restoreCategoryBrowseBase(): void {
+    this.selectedItems = [...this.archiveCategoryBaseSelectedItems];
+    this.confirmedArchiveItemIds = new Set(this.archiveCategoryBaseConfirmedIds);
+    this.refreshCurrentItemAfterArchiveChange();
+  }
+
+  private finishCategorySuggestionCommit(selectedId: string): void {
+    const selected = this.selectedItems.find(item => String(item.id) === selectedId);
+    if (!selected) return;
+    this.confirmedArchiveItemIds.add(selectedId);
+    this.archiveCategoryBaseSelectedItems = [...this.selectedItems];
+    this.archiveCategoryBaseConfirmedIds = new Set(this.confirmedArchiveItemIds);
+    this.pendingVoiceQuestion = null;
+    this.voiceQuestion = null;
+    this.pendingVoiceResponseExpiresAt = 0;
+    this.voiceStatus = `Keeping ${selected.name} in this outfit.`;
+    this.statusMessage = this.voiceStatus;
+    this.publishMirrorState();
+    this.speak(this.voiceStatus);
   }
 
   private advanceRecommendation(): void {
@@ -2299,6 +2662,10 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
               : 'You do not have any saved outfits yet.';
             this.speak(this.voiceStatus);
           }
+        }
+        if (this.pendingCategoryBrowsePreview && this.archiveCategoryBrowseKind) {
+          this.pendingCategoryBrowsePreview = false;
+          this.previewInitialCategoryCandidate();
         }
         const pendingBoardCommand = this.pendingArchiveBoardCommand;
         this.pendingArchiveBoardCommand = null;
@@ -2524,7 +2891,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private isYes(command: string): boolean {
     return /^(?:yes|yeah|yep|correct|right|okay|ok|oui|ouais|exactement)\b/.test(command)
       || /^(?:please\s+)?(?:keep|leave|put|wear)\s+(?:it|that|this|them|these|those)(?:\s+(?:on|there|in\s+(?:my\s+)?look))?(?:\s+(?:permanently|for\s+good))?$/.test(command)
-      || /^(?:please\s+)?keep\s+(?:the\s+)?[a-z0-9][a-z0-9 -]*\s+on(?:\s+(?:permanently|for\s+good))?$/.test(command);
+      || /^(?:please\s+)?keep\s+(?:the\s+)?[a-z0-9][a-z0-9 -]*\s+on(?:\s+(?:permanently|for\s+good))?$/.test(command)
+      || /^(?:please\s+)?keep\s+.+\s+(?:for|in|on)\s+(?:this|the)\s+outfit(?:\s+please)?$/.test(command)
+      || /^change\s+(?:the\s+)?(?:pants?|trousers|jeans|shorts|skirts?|bottoms|shirts?|t\s*shirts?|tshirts?|tops?|blouses?|sweaters?|knits?|jackets?|coats?|outerwear|dresses?|gowns?|shoes|boots?|sneakers?|bags?|glasses|frames|accessories)(?:\s+for\s+(?:this|the)\s+(?:outfit|one))?$/.test(command);
   }
 
   private isNo(command: string): boolean {

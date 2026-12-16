@@ -1,4 +1,4 @@
-import { ArchiveContent, UserArchive } from './archive.model';
+import { ArchiveContent, UserArchive, UserOutfit } from './archive.model';
 
 // Canonical development catalog. Stable IDs are shared by the phone, API and mirror.
 const content = [
@@ -81,6 +81,56 @@ export async function seedArchiveContent(): Promise<void> {
       $set: { defaultCatalogVersion: 1 },
       $setOnInsert: { _id: 'default' }
       },
+      { upsert: true }
+    );
+  }
+
+  const starterOutfits = [
+    {
+      _id: 'starter-outfit-work', userId: 'default', name: 'Work look',
+      description: 'A blazer, a structured bag and leather loafers.',
+      garmentIds: ['desktop-sunday-blazer', 'desktop-shoulder-bag', 'desktop-leather-loafer'],
+      coverImage: 'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=800&q=85',
+    },
+    {
+      _id: 'starter-outfit-casual', userId: 'default', name: 'Casual look',
+      description: 'An easy knit with a shoulder bag and leather loafers.',
+      garmentIds: ['desktop-everyday-knit', 'desktop-shoulder-bag', 'desktop-leather-loafer'],
+      coverImage: 'https://images.unsplash.com/photo-1576566588028-4147f3842f27?auto=format&fit=crop&w=800&q=85',
+    },
+    {
+      _id: 'starter-outfit-party', userId: 'default', name: 'Party look',
+      description: 'A longline dress with a shoulder bag and leather loafers.',
+      garmentIds: ['desktop-longline-dress', 'desktop-shoulder-bag', 'desktop-leather-loafer'],
+      coverImage: 'https://images.unsplash.com/photo-1539109136881-3be0616acf4b?auto=format&fit=crop&w=800&q=85',
+    },
+  ];
+  await Promise.all(starterOutfits.map(outfit => UserOutfit.updateOne(
+    { _id: outfit._id, userId: outfit.userId },
+    { $setOnInsert: outfit },
+    { upsert: true }
+  )));
+
+  const starterBoards = starterOutfits.map((outfit, index) => {
+    const now = new Date();
+    return {
+      id: `starter-board-${outfit._id.replace('starter-outfit-', '')}`,
+      name: ['Work', 'Casual', 'Party'][index],
+      description: `${outfit.name} outfit`,
+      coverImage: outfit.coverImage,
+      createdAt: now,
+      updatedAt: now,
+      itemIds: [outfit._id],
+      items: [{ entityType: 'outfit' as const, entityId: outfit._id, addedAt: now, position: 0 }],
+    };
+  });
+  const profileWithBoards = await UserArchive.findById('default').select('boards').lean();
+  const existingBoardIds = new Set((profileWithBoards?.boards || []).map(board => board.id));
+  const missingStarterBoards = starterBoards.filter(board => !existingBoardIds.has(board.id));
+  if (missingStarterBoards.length) {
+    await UserArchive.updateOne(
+      { _id: 'default' },
+      { $push: { boards: { $each: missingStarterBoards } }, $setOnInsert: { _id: 'default' } },
       { upsert: true }
     );
   }
