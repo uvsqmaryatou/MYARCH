@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Tortoise oval glasses</title>
+  <rect width="600" height="720" fill="#f2f0ea"/>
+  <circle cx="300" cy="320" r="220" fill="#e9e5db"/>
+  <g fill="#796047" fill-opacity=".12" stroke="#59402e" stroke-width="18">
+    <ellipse cx="198" cy="319" rx="88" ry="66"/>
+    <ellipse cx="402" cy="319" rx="88" ry="66"/>
+  </g>
+  <path d="M286 312c8-13 20-13 28 0M110 300l-44-13m424 13 44-13" fill="none" stroke="#59402e" stroke-width="14" stroke-linecap="round"/>
+  <path d="M158 315c15-28 40-43 71-45m213 45c-15-28-40-43-71-45" fill="none" stroke="#b99b72" stroke-width="5" stroke-linecap="round"/>
+  <text x="300" y="630" fill="#55483a" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">SEREIN OPTICAL</text>
+  <text x="300" y="665" fill="#7b7163" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">OVAL FRAMES · TORTOISE</text>
+</svg>

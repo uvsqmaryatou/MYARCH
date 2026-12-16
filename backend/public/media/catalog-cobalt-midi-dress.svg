@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Cobalt midi dress</title>
+  <rect width="600" height="720" fill="#f1f0eb"/>
+  <circle cx="300" cy="320" r="220" fill="#e1e4eb"/>
+  <path d="m250 142 30-12h40l30 12 36 42-35 45 76 331H173l76-331-35-45z" fill="#3c5f9a" stroke="#294676" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M280 132c3 27 9 40 20 40s17-13 20-40" fill="#f1f0eb" stroke="#294676" stroke-width="6"/>
+  <path d="M300 176v291M223 526h154m-128-74h102" fill="none" stroke="#9db1d2" stroke-width="5"/>
+  <path d="M263 230h74" stroke="#d8dfe9" stroke-width="4"/>
+  <text x="300" y="630" fill="#344d75" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">STUDIO LUNE</text>
+  <text x="300" y="665" fill="#6a7890" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">MIDI DRESS · COBALT</text>
+</svg>

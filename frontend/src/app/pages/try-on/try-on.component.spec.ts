@@ -36,13 +36,14 @@ describe('TryOnComponent archive browsing', () => {
 
   it('zooms to a spoken body area and restores the normal camera view', () => {
     const component = createComponent();
-    spyOn<any>(component, 'speak').and.stub();
+    const speechOutput = spyOn(window.speechSynthesis, 'speak');
 
     (component as any).handleVoiceCommand('zoom on the shoes');
 
     expect(component.cameraZoomTarget).toBe('shoes');
     expect(component.cameraZoomLabel).toBe('SHOES');
     expect(component.cameraTransform).toContain('scale(2.2)');
+    expect(speechOutput).not.toHaveBeenCalled();
 
     (component as any).handleVoiceCommand('zoom out');
 

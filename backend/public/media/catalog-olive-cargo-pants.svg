@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Olive cargo pants</title>
+  <rect width="600" height="720" fill="#f2f0e8"/>
+  <circle cx="300" cy="320" r="220" fill="#e2e5d8"/>
+  <path d="M218 150h164l20 420h-91l-11-250-11 250h-91z" fill="#727c57" stroke="#535d3e" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M218 150h164v56H218z" fill="#89916c" stroke="#535d3e" stroke-width="5"/>
+  <path d="M250 153v52m100-52v52m-50 1v312m-68-280-8 324m144-324 8 324" fill="none" stroke="#b7bd9f" stroke-width="4"/>
+  <rect x="202" y="278" width="56" height="75" rx="5" fill="#89916c" stroke="#535d3e" stroke-width="4"/>
+  <rect x="342" y="278" width="56" height="75" rx="5" fill="#89916c" stroke="#535d3e" stroke-width="4"/>
+  <path d="M213 296h34m105 0h34" stroke="#c8cbb8" stroke-width="4"/>
+  <text x="300" y="630" fill="#475344" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">FIELDNOTE GOODS</text>
+  <text x="300" y="665" fill="#74796d" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">CARGO · OLIVE</text>
+</svg>

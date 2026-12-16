@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Sand pleated trousers</title>
+  <rect width="600" height="720" fill="#f3f1e9"/>
+  <circle cx="300" cy="320" r="220" fill="#e9e9dc"/>
+  <path d="M216 148h168l22 422h-94l-12-252-12 252h-94z" fill="#c7ad88" stroke="#9e8462" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M216 148h168v58H216z" fill="#d8c29f" stroke="#9e8462" stroke-width="5"/>
+  <path d="M252 151v55m96-55v55m-50 0-5 110m-24-110 8 110m-56-70-12 300m165-300 12 300" fill="none" stroke="#eee1c8" stroke-width="5"/>
+  <path d="M239 220h33m56 0h33" stroke="#9e8462" stroke-width="4"/>
+  <text x="300" y="630" fill="#475344" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">THE ARCHIVE STUDIO</text>
+  <text x="300" y="665" fill="#74796d" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">PLEATED · SAND</text>
+</svg>

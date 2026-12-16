@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Cocoa tailored jacket</title>
+  <rect width="600" height="720" fill="#f2eee8"/>
+  <circle cx="300" cy="320" r="220" fill="#e7ddd3"/>
+  <path d="m216 155 52-22h64l52 22 87 59-53 96-46-26v256H226V284l-46 26-53-96z" fill="#765548" stroke="#4f392f" stroke-width="5" stroke-linejoin="round"/>
+  <path d="m268 133 32 92-47-51m79-41-32 92 47-51m-47 51v336" fill="#a27b68" stroke="#4f392f" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M226 304v236m148-236v236M273 303h22m10 0h22" stroke="#c9a995" stroke-width="4"/>
+  <circle cx="306" cy="365" r="5" fill="#ddc3a9"/><circle cx="306" cy="408" r="5" fill="#ddc3a9"/>
+  <text x="300" y="630" fill="#554139" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">THE ARCHIVE STUDIO</text>
+  <text x="300" y="665" fill="#7f6559" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">TAILORED · COCOA</text>
+</svg>

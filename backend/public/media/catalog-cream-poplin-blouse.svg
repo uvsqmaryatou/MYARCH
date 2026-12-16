@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Cream poplin blouse</title>
+  <rect width="600" height="720" fill="#f3f1e9"/>
+  <circle cx="300" cy="320" r="220" fill="#ece7dc"/>
+  <path d="m220 160 50-22h60l50 22 86 55-49 96-43-25v256H226V286l-43 25-49-96z" fill="#e8dfcb" stroke="#b6aa91" stroke-width="5" stroke-linejoin="round"/>
+  <path d="m270 139 30 50 30-50m-30 50v331" fill="none" stroke="#b6aa91" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M222 212 190 300m188-88 32 88M258 276v265m84-265v265" fill="none" stroke="#fffaf0" stroke-width="5"/>
+  <circle cx="300" cy="235" r="4" fill="#8b806b"/><circle cx="300" cy="275" r="4" fill="#8b806b"/><circle cx="300" cy="315" r="4" fill="#8b806b"/>
+  <text x="300" y="630" fill="#5b5549" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">ATELIER ORLA</text>
+  <text x="300" y="665" fill="#797264" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">POPLIN · CREAM</text>
+</svg>

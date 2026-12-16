@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Ink straight-leg trousers</title>
+  <rect width="600" height="720" fill="#f0efeb"/>
+  <circle cx="300" cy="320" r="220" fill="#e2e4e3"/>
+  <path d="M220 150h160l14 420h-84l-10-256-10 256h-84z" fill="#27353d" stroke="#172329" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M220 150h160v56H220z" fill="#35464e" stroke="#172329" stroke-width="5"/>
+  <path d="M246 154v51m108-51v51m-54 1v305m-70-277-7 327m157-327 7 327" fill="none" stroke="#829096" stroke-width="4"/>
+  <path d="M281 218h38m-19 0v30" stroke="#b6a58d" stroke-width="4"/>
+  <text x="300" y="630" fill="#34424a" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">NORTHLINE ATELIER</text>
+  <text x="300" y="665" fill="#777d7d" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">STRAIGHT LEG · INK</text>
+</svg>

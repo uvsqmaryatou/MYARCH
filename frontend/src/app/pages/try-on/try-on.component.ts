@@ -316,7 +316,6 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       window.clearTimeout(this.voiceRestartTimer);
       this.voiceRestartTimer = null;
     }
-    window.speechSynthesis?.cancel();
     this.stopCamera();
     this.faceLandmarker?.close();
     this.poseLandmarker?.close();
@@ -1226,7 +1225,6 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       }
     }, delay);
     this.voiceStatus = 'Voice control stopped.';
-    window.speechSynthesis?.cancel();
   }
 
   private handleRecognizedVoice(transcript: string): void {
@@ -2406,15 +2404,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return /^(no|nope|not really|incorrect|skip|non|nan)\b/.test(command);
   }
 
-  private speak(message: string): void {
-    if (typeof window.speechSynthesis === 'undefined') {
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(message);
-    utterance.lang = 'en-US';
-    window.speechSynthesis.speak(utterance);
+  private speak(_message: string): void {
+    return;
   }
 
   private describeVoiceError(error: string): string {

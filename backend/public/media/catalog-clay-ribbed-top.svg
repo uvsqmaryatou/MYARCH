@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Clay ribbed top</title>
+  <rect width="600" height="720" fill="#f3f0e9"/>
+  <circle cx="300" cy="320" r="220" fill="#eee2d8"/>
+  <path d="m222 166 48-23h60l48 23 84 54-46 95-42-24v255H226V291l-42 24-46-95z" fill="#b86e52" stroke="#90523f" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M270 144c4 41 13 61 30 61s26-20 30-61" fill="#f3f0e9" stroke="#90523f" stroke-width="7"/>
+  <path d="M248 300v264m21-264v264m21-264v264m21-264v264m21-264v264m21-264v264m21-264v264" stroke="#e1aa8d" stroke-opacity=".55" stroke-width="4"/>
+  <text x="300" y="630" fill="#67483e" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">MOSSLINE STUDIO</text>
+  <text x="300" y="665" fill="#8a6c61" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">RIBBED · CLAY</text>
+</svg>

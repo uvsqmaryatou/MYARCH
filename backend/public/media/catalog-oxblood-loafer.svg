@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 720" role="img" aria-labelledby="title">
+  <title id="title">Oxblood leather loafer</title>
+  <rect width="600" height="720" fill="#f3f0e9"/>
+  <circle cx="300" cy="330" r="220" fill="#e8e2d9"/>
+  <path d="M107 409c42-3 74-31 94-88l47 10c13 66 44 101 105 122 24 8 38 25 36 50H105c-24 0-34-18-28-42 4-21 13-38 30-52Z" fill="#682f37" stroke="#432027" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M107 477h282c3 13-4 26-18 26H84c-16 0-20-10-15-23" fill="#d4c7b5" stroke="#432027" stroke-width="5"/>
+  <path d="M194 356c32 20 71 32 119 35l-15 40h-94l-10-75Z" fill="#85434a" stroke="#432027" stroke-width="4"/>
+  <path d="M229 376h70m-46-13 9 28" stroke="#d6b49b" stroke-width="5" stroke-linecap="round"/>
+  <path d="M395 435c35-4 63-27 79-75l39 9c11 57 39 88 92 106 21 7 33 21 31 43H393c-21 0-30-15-25-37 4-19 12-34 27-46Z" transform="translate(-65 0)" fill="#682f37" stroke="#432027" stroke-width="6" stroke-linejoin="round"/>
+  <text x="300" y="630" fill="#56343a" font-family="Georgia,serif" font-size="24" letter-spacing="3" text-anchor="middle">THE ARCHIVE STUDIO</text>
+  <text x="300" y="665" fill="#7b6465" font-family="Arial,sans-serif" font-size="13" letter-spacing="4" text-anchor="middle">LEATHER LOAFER · OXBLOOD</text>
+</svg>
