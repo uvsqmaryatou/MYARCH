@@ -16,6 +16,8 @@ describe('TryOnComponent archive browsing', () => {
       archiveLooks: [],
       activeArchiveBoardId: null,
       archivePanelOpen: false,
+      informationPanelOpen: true,
+      informationPosition: 'right',
       archiveItemsLoaded: true,
       archiveItems: garments,
       archiveItemIds: new Set(['tee-1']),
@@ -60,6 +62,30 @@ describe('TryOnComponent archive browsing', () => {
 
     (component as any).handleVoiceCommand('dézoome');
     expect(component.cameraZoomTarget).toBeNull();
+  });
+
+  it('moves and opens the information panel to each requested screen edge', () => {
+    const component = createComponent();
+    Object.assign(component, { informationPanelOpen: false });
+    spyOn<any>(component, 'speak').and.stub();
+
+    for (const position of ['left', 'right', 'top', 'bottom'] as const) {
+      (component as any).handleVoiceCommand(`move the information panel to the ${position}`);
+
+      expect(component.informationPosition).toBe(position);
+      expect(component.informationPanelOpen).toBeTrue();
+    }
+  });
+
+  it('accepts French commands to reposition the information panel', () => {
+    const component = createComponent();
+    spyOn<any>(component, 'speak').and.stub();
+
+    (component as any).handleVoiceCommand('déplace les infos à gauche');
+    expect(component.informationPosition).toBe('left');
+
+    (component as any).handleVoiceCommand('mets les informations en bas');
+    expect(component.informationPosition).toBe('bottom');
   });
 
   it('opens the archive on saved pieces rather than all catalogue garments', () => {

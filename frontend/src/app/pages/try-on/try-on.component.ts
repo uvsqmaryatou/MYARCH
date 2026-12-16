@@ -135,6 +135,7 @@ interface VoiceQuestion {
 
 type OverlayKind = 'glasses' | 'top' | 'outerwear' | 'bottom' | 'dress' | 'shoes' | 'bag' | 'accessory';
 type CameraZoomTarget = 'face' | 'upperBody' | 'waist' | 'arms' | 'legs' | 'shoes' | 'body';
+type InformationPosition = 'left' | 'right' | 'top' | 'bottom';
 
 const FACE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -176,6 +177,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   voiceQuestion: string | null = null;
   lastVoiceCommand = '';
   informationPanelOpen = true;
+  informationPosition: InformationPosition = 'right';
   archivePanelOpen = false;
   archiveView: 'items' | 'outfits' | 'boards' | 'board' = 'items';
   archiveBoards: ArchiveBoard[] = [];
@@ -1279,6 +1281,18 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
+    const informationPositionCommand = command.match(/^(?:(?:move|put|place|position|display|show|set)\s+)?(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)\s+(?:to|on|at|toward|towards)\s+(?:the\s+)?(left|right|top|bottom)$/);
+    const informationPosition = informationPositionCommand
+      ? this.informationPositionFor(informationPositionCommand[1])
+      : null;
+    if (informationPosition) {
+      this.informationPosition = informationPosition;
+      this.informationPanelOpen = true;
+      this.voiceStatus = `Information panel moved to the ${informationPosition}.`;
+      this.speak(this.voiceStatus);
+      return;
+    }
+
     if (/^(?:zoom\s+out|zoom\s+back\s+out|reset\s+zoom|return\s+to\s+(?:the\s+)?normal(?:\s+view)?|normal\s+view)$/.test(command)) {
       this.cameraZoomTarget = null;
       this.voiceStatus = 'Back to the normal view.';
@@ -2378,12 +2392,36 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     return targets[target] ?? null;
   }
 
+  private informationPositionFor(value: string): InformationPosition | null {
+    switch (value) {
+      case 'left':
+      case 'right':
+      case 'top':
+      case 'bottom':
+        return value;
+      default:
+        return null;
+    }
+  }
+
   private toEnglishVoiceCommand(command: string): string {
     if (/^(oui|ouais|exactement|c est ca)$/.test(command)) return 'yes';
     if (/^(non|nan)$/.test(command)) return 'no';
     if (/^(?:dezoome|dezoomer|dezoom|dezoomez|reviens? a la normale|retour a la normale)$/.test(command)) return 'zoom out';
     const frenchZoom = command.match(/^(?:zoom|zoome|zoomer)\s+(?:sur|vers)\s+(.+)$/);
     if (frenchZoom) return `zoom on ${frenchZoom[1]}`;
+    const frenchInformationPosition = command.match(/^(?:(?:deplace|deplacer|mets|met|place|positionne|affiche|montre)\s+)?(?:les?\s+)?(?:infos?|informations?)(?:\s+panel)?\s+(?:(?:a|au|sur|en|vers)\s+)?(?:la\s+)?(gauche|droite|haut|bas|dessus|dessous)$/);
+    if (frenchInformationPosition) {
+      const direction = frenchInformationPosition[1];
+      const position = direction === 'gauche'
+        ? 'left'
+        : direction === 'droite'
+          ? 'right'
+          : direction === 'haut' || direction === 'dessus'
+            ? 'top'
+            : 'bottom';
+      return `move information to ${position}`;
+    }
     if (/\b(?:demarre|active|allume|lance)\b.*\b(?:camera|miroir)\b/.test(command)) return 'turn on camera';
     if (/\b(?:arrete|eteins|desactive|coupe)\b.*\b(?:camera|miroir)\b/.test(command)) return 'turn off camera';
     if (/\b(?:sauvegarde|enregistre)\b.*\b(?:look|tenue|ensemble)\b/.test(command)) return 'save this look';

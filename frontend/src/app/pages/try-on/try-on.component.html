@@ -1,4 +1,11 @@
-<main class="try-on-page" [class.information-open]="informationPanelOpen" [class.voice-captions-visible]="cameraActive && voiceSupported">
+<main
+  class="try-on-page"
+  [class.information-open]="informationPanelOpen"
+  [class.information-position-left]="informationPosition === 'left'"
+  [class.information-position-right]="informationPosition === 'right'"
+  [class.information-position-top]="informationPosition === 'top'"
+  [class.information-position-bottom]="informationPosition === 'bottom'"
+  [class.voice-captions-visible]="cameraActive && voiceSupported">
   <header class="try-on-header">
     <span class="try-on-brand">THE ARCHIVE</span>
     <div class="try-on-heading">
