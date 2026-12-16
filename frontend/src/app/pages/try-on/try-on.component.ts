@@ -145,7 +145,11 @@ const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/was
 const SWIPE_DISTANCE = 0.13;
 const SWIPE_MAX_DURATION = 1600;
 const SWIPE_COOLDOWN = 1400;
+const MENU_GESTURE_HOLD = 1000;
 const VOICE_FOLLOW_UP_TIMEOUT = 30_000;
+const WAKE_WORD_TIMEOUT = 30_000;
+const VOICE_COMMAND_CONTINUATION_TIMEOUT = 15_000;
+const VOICE_TRANSCRIPT_PAUSE = 1500;
 
 @Component({
   selector: 'app-try-on',
@@ -188,6 +192,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   recommendationPreviewItem: MirrorItem | null = null;
   gestureFeedback = '';
   gestureHandDetected = false;
+  raisedHandProgress = 0;
   recommendationIndex = -1;
   statusMessage = 'Enable the camera and microphone to start your try-on.';
   errorMessage = '';
@@ -209,6 +214,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private archiveRefreshSubscription?: Subscription;
   private speechRecognition: SpeechRecognitionLike | null = null;
   private voiceRestartTimer: number | null = null;
+  private voiceTranscriptTimer: number | null = null;
+  private pendingVoiceTranscript = '';
+  private lastVoiceCommandTimer: number | null = null;
   private initialVoiceCommand = '';
   private pendingVoiceQuestion: VoiceQuestion | null = null;
   private pendingVoiceResponseExpiresAt = 0;
@@ -221,6 +229,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private pendingArchiveViewPreview: 'items' | 'outfits' | null = null;
   private pendingRecommendationQuery: string | null = null;
   private wakeWordExpiresAt = 0;
+  private voiceCommandContinuationExpiresAt = 0;
   private archiveItems: WardrobeItem[] = [];
   private archiveItemsLoaded = false;
   private confirmedArchiveItemIds = new Set<string>();
@@ -230,6 +239,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   private lastRecommendationSwipeAt = 0;
   archiveSwipeIndex = -1;
   private gestureFeedbackTimer: number | null = null;
+  private raisedHandStartedAt: number | null = null;
+  private raisedHandTriggered = false;
 
   constructor(
     private route: ActivatedRoute,
@@ -834,7 +845,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (entryItemIds.some(id => !previouslyConfirmedIds.has(id))) {
       this.askVoiceQuestion(
-        `Would you like to keep ${description} in your look? Say yes to keep it, or swipe right to try another item.`,
+        `Would you like to keep ${description} in your look? Say “keep it on” to keep it, or swipe right to try another item.`,
         () => {
           entryItemIds.forEach(id => this.confirmedArchiveItemIds.add(id));
           this.voiceStatus = `Keeping ${description} in your look. Say “remove ${entry.name}” to take it off.`;
@@ -1014,7 +1025,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         ? 'Face the camera; the try-on follows your movements.'
         : 'Choose an item from your archive to preview it.';
       if (this.voiceListening) {
-        this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
+        this.voiceStatus = 'Listening for voice commands. Start each command with “mirror”.';
       }
       this.cameraStarting = false;
       this.zone.runOutsideAngular(() => this.detectFrame());
@@ -1049,6 +1060,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.swipeGestureTracks.clear();
     this.lastRecommendationSwipeAt = 0;
     this.gestureHandDetected = false;
+    this.raisedHandStartedAt = null;
+    this.raisedHandTriggered = false;
+    this.raisedHandProgress = 0;
     this.faceDetected = false;
     this.bodyDetected = false;
     if (this.gestureFeedbackTimer !== null) {
@@ -1081,7 +1095,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     try {
       this.voiceListening = true;
       this.speechRecognition.start();
-      this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
+      this.voiceStatus = 'Listening for voice commands. Start each command with “mirror”.';
     } catch (error) {
       this.voiceListening = false;
       this.mediaStream?.getAudioTracks().forEach(track => track.stop());
@@ -1160,7 +1174,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       for (let index = firstChangedResult; index < event.results.length; index += 1) {
         const transcript = event.results[index]?.[0]?.transcript.trim();
         if (transcript) {
-          this.zone.run(() => this.handleRecognizedVoice(transcript));
+          this.queueVoiceTranscript(transcript);
         }
       }
     };
@@ -1200,11 +1214,33 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     }
     this.voiceListening = false;
     this.wakeWordExpiresAt = 0;
+    this.voiceCommandContinuationExpiresAt = 0;
     this.pendingVoiceResponseExpiresAt = 0;
+    this.lastVoiceCommand = '';
+    if (this.lastVoiceCommandTimer !== null) {
+      window.clearTimeout(this.lastVoiceCommandTimer);
+      this.lastVoiceCommandTimer = null;
+    }
+    this.pendingVoiceTranscript = '';
+    if (this.voiceTranscriptTimer !== null) {
+      window.clearTimeout(this.voiceTranscriptTimer);
+      this.voiceTranscriptTimer = null;
+    }
     if (this.voiceRestartTimer !== null) {
       window.clearTimeout(this.voiceRestartTimer);
       this.voiceRestartTimer = null;
     }
+  }
+
+  private queueVoiceTranscript(transcript: string): void {
+    this.pendingVoiceTranscript = `${this.pendingVoiceTranscript} ${transcript}`.trim();
+    if (this.voiceTranscriptTimer !== null) window.clearTimeout(this.voiceTranscriptTimer);
+    this.voiceTranscriptTimer = window.setTimeout(() => {
+      const combinedTranscript = this.pendingVoiceTranscript;
+      this.pendingVoiceTranscript = '';
+      this.voiceTranscriptTimer = null;
+      if (combinedTranscript) this.zone.run(() => this.handleRecognizedVoice(combinedTranscript));
+    }, VOICE_TRANSCRIPT_PAUSE);
   }
 
   private scheduleVoiceRecognitionRestart(recognition: SpeechRecognitionLike, delay = 1500): void {
@@ -1216,7 +1252,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       if (!this.voiceListening || this.destroyed) return;
       try {
         recognition.start();
-        this.voiceStatus = 'Listening in English. Start each command with “mirror”.';
+        this.voiceStatus = 'Listening for voice commands. Start each command with “mirror”.';
       } catch (error) {
         if (this.describeError(error).includes('already started')) {
           this.scheduleVoiceRecognitionRestart(recognition, 500);
@@ -1230,17 +1266,19 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private handleRecognizedVoice(transcript: string): void {
-    this.lastVoiceCommand = transcript;
     const wakeWordMatch = this.normalizeVoiceText(transcript)
-      .match(/\b(?:hey\s+)?(?:mirror|mira|miroir|mirroir|miror)\b(?:\s+(.*))?/);
+      .match(/\b(?:hey\s+)?(?:mirror|mirrors|mirros|mira|miroir|mirroir|miror|myr|mir)\b(?:\s+(.*))?/);
     if (wakeWordMatch) {
       const command = (wakeWordMatch[1] || '').trim();
       if (!command) {
-        this.wakeWordExpiresAt = Date.now() + 5000;
+        this.lastVoiceCommand = '';
+        this.wakeWordExpiresAt = Date.now() + WAKE_WORD_TIMEOUT;
+        this.voiceCommandContinuationExpiresAt = 0;
         this.voiceStatus = 'Wake word heard. Say your command now.';
         return;
       }
       this.wakeWordExpiresAt = 0;
+      this.voiceCommandContinuationExpiresAt = Date.now() + VOICE_COMMAND_CONTINUATION_TIMEOUT;
       this.handleVoiceCommand(command, transcript);
       return;
     }
@@ -1256,15 +1294,28 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
 
     if (Date.now() <= this.wakeWordExpiresAt) {
       this.wakeWordExpiresAt = 0;
+      this.voiceCommandContinuationExpiresAt = Date.now() + VOICE_COMMAND_CONTINUATION_TIMEOUT;
       this.handleVoiceCommand(transcript, transcript);
       return;
     }
 
-    this.voiceStatus = `I heard “${transcript}”. Start with the wake word “mirror”, for example “mirror add the frames”.`;
+    if (Date.now() <= this.voiceCommandContinuationExpiresAt) {
+      this.voiceCommandContinuationExpiresAt = Date.now() + VOICE_COMMAND_CONTINUATION_TIMEOUT;
+      this.handleVoiceCommand(transcript, transcript);
+      return;
+    }
+
+    // Keep listening for the wake word without displaying or retaining speech before activation.
+    this.lastVoiceCommand = '';
   }
 
   private handleVoiceCommand(transcript: string, heardTranscript = transcript): void {
     this.lastVoiceCommand = heardTranscript;
+    if (this.lastVoiceCommandTimer !== null) window.clearTimeout(this.lastVoiceCommandTimer);
+    this.lastVoiceCommandTimer = window.setTimeout(() => {
+      this.lastVoiceCommand = '';
+      this.lastVoiceCommandTimer = null;
+    }, VOICE_COMMAND_CONTINUATION_TIMEOUT);
     const command = this.toEnglishVoiceCommand(this.normalizeVoiceText(transcript));
 
     if (/^(?:open|show|display)\s+(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)$/.test(command)) {
@@ -1338,7 +1389,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?archive$/.test(command)) {
+    if (/^(?:please\s+)?(?:open|show|display)\s+(?:(?:my|the)\s+)?(?:archive|pieces|items)$/.test(command)) {
       this.informationPanelOpen = true;
       this.archivePanelOpen = true;
       this.closeRecommendations();
@@ -1347,7 +1398,8 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    if (/^(?:open|show|display)\s+(?:my\s+)?(?:the\s+)?outfits$/.test(command)) {
+    if (/^(?:(?:please|hey)\s+)?(?:open|show|display|ouvre|ouvrir|montre|montrez|affiche|affichez)\s+(?:(?:my|the|mes|les|my)\s+)?(?:outfits?|tenues?|looks?)$/.test(command)
+      || /^(?:my|mes|les)\s+(?:outfits?|tenues?|looks?)$/.test(command)) {
       this.informationPanelOpen = true;
       this.archivePanelOpen = true;
       this.closeRecommendations();
@@ -1824,7 +1876,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.pendingVoiceQuestion = { prompt, onYes, onNo };
     this.voiceQuestion = prompt;
     this.continueListeningForVoiceResponse();
-    this.voiceStatus = 'Waiting for your answer. Say yes or no.';
+    this.voiceStatus = 'Waiting for your answer. Say “keep it on” to confirm, or “no” to decline.';
     this.speak(prompt);
   }
 
@@ -1967,7 +2019,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
     this.recommendationPreviewItem = this.toMirrorItem(item);
     this.setGestureFeedback(`Previewing ${item.name}`);
     this.askVoiceQuestion(
-      `Would you like to keep ${item.name} in your look? Say yes to replace the current item in that area, or no to restore it.`,
+      `Would you like to keep ${item.name} in your look? Say “keep it on” to replace the current item in that area, or “no” to restore it.`,
       () => this.keepRecommendation(item),
       () => {
         this.recommendationPreviewItem = null;
@@ -1995,6 +2047,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private detectRecommendationSwipe(pose: NormalizedLandmark[], now: number): void {
+    this.detectRaisedHandGesture(pose, now);
     const swipeItems = this.archivePanelOpen
       ? this.archiveSwipeEntries.filter(entry => entry.items.length > 0)
       : this.recommendationPanelOpen ? this.recommendedArchiveItems : [];
@@ -2045,6 +2098,33 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
         }
         return;
       }
+    }
+  }
+
+  private detectRaisedHandGesture(pose: NormalizedLandmark[], now: number): void {
+    const raised = ([15, 16] as const).some((wristIndex, index) => {
+      const shoulder = pose[index === 0 ? 11 : 12];
+      const wrist = pose[wristIndex];
+      return !!shoulder && !!wrist
+        && (shoulder.visibility ?? 0) > 0.4
+        && (wrist.visibility ?? 0) > 0.4
+        && wrist.y < shoulder.y - 0.08;
+    });
+
+    if (!raised) {
+      this.raisedHandStartedAt = null;
+      this.raisedHandTriggered = false;
+      this.raisedHandProgress = 0;
+      return;
+    }
+    if (this.raisedHandTriggered) return;
+    this.raisedHandStartedAt ??= now;
+    this.raisedHandProgress = Math.min(1, (now - this.raisedHandStartedAt) / MENU_GESTURE_HOLD);
+    if (this.raisedHandProgress >= 1) {
+      this.raisedHandTriggered = true;
+      this.raisedHandProgress = 0;
+      this.informationPanelOpen = !this.informationPanelOpen;
+      this.setGestureFeedback(this.informationPanelOpen ? 'Menu ouvert' : 'Menu fermé');
     }
   }
 
@@ -2336,7 +2416,12 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private normalizeVoiceText(value: string): string {
-    return value.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?;:]/g, ' ').replace(/\s+/g, ' ').trim();
+    return value.toLowerCase().normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[’'`]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
 
   private cameraZoomTargetFor(value: string): CameraZoomTarget | null {
@@ -2405,12 +2490,14 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private toEnglishVoiceCommand(command: string): string {
+    const recommendation = command.match(/^(?:recommend(?:\s+me)?|suggest(?:\s+me)?)\s+(.+)$/);
+    if (recommendation) return `suggest ${recommendation[1]}`;
     if (/^(oui|ouais|exactement|c est ca)$/.test(command)) return 'yes';
     if (/^(non|nan)$/.test(command)) return 'no';
     if (/^(?:dezoome|dezoomer|dezoom|dezoomez|reviens? a la normale|retour a la normale)$/.test(command)) return 'zoom out';
     const frenchZoom = command.match(/^(?:zoom|zoome|zoomer)\s+(?:sur|vers)\s+(.+)$/);
     if (frenchZoom) return `zoom on ${frenchZoom[1]}`;
-    const frenchInformationPosition = command.match(/^(?:(?:deplace|deplacer|mets|met|place|positionne|affiche|montre)\s+)?(?:les?\s+)?(?:infos?|informations?)(?:\s+panel)?\s+(?:(?:a|au|sur|en|vers)\s+)?(?:la\s+)?(gauche|droite|haut|bas|dessus|dessous)$/);
+    const frenchInformationPosition = command.match(/^(?:(?:deplace|deplacez|deplacer|mets|met|mettez|place|placez|positionne|positionnez|affiche|affichez|montre|montrez)\s+)?(?:les?\s+)?(?:infos?|informations?)(?:\s+panel)?\s+(?:(?:a|au|sur|en|vers)\s+)?(?:la\s+)?(gauche|droite|haut|bas|dessus|dessous)$/);
     if (frenchInformationPosition) {
       const direction = frenchInformationPosition[1];
       const position = direction === 'gauche'
@@ -2435,7 +2522,9 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   private isYes(command: string): boolean {
-    return /^(yes|yeah|yep|correct|right|okay|ok|oui|ouais|exactement)\b/.test(command);
+    return /^(?:yes|yeah|yep|correct|right|okay|ok|oui|ouais|exactement)\b/.test(command)
+      || /^(?:please\s+)?(?:keep|leave|put|wear)\s+(?:it|that|this|them|these|those)(?:\s+(?:on|there|in\s+(?:my\s+)?look))?(?:\s+(?:permanently|for\s+good))?$/.test(command)
+      || /^(?:please\s+)?keep\s+(?:the\s+)?[a-z0-9][a-z0-9 -]*\s+on(?:\s+(?:permanently|for\s+good))?$/.test(command);
   }
 
   private isNo(command: string): boolean {

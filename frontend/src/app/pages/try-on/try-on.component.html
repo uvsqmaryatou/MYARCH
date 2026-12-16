@@ -5,6 +5,7 @@
   [class.information-position-right]="informationPosition === 'right'"
   [class.information-position-top]="informationPosition === 'top'"
   [class.information-position-bottom]="informationPosition === 'bottom'"
+  [class.archive-panel-open]="archivePanelOpen"
   [class.voice-captions-visible]="cameraActive && voiceSupported">
   <header class="try-on-header">
     <span class="try-on-brand">THE ARCHIVE</span>
@@ -79,6 +80,13 @@
         </div>
         <div class="camera-zoom-indicator" *ngIf="cameraZoomTarget" role="status" aria-live="polite">
           ZOOM · {{ cameraZoomLabel }}
+        </div>
+        <div class="raised-hand-progress" *ngIf="cameraActive && raisedHandProgress > 0" role="status" aria-label="Maintenez la main levée pour ouvrir ou fermer le menu">
+          <svg viewBox="0 0 36 36" aria-hidden="true">
+            <circle class="raised-hand-progress-track" cx="18" cy="18" r="15"></circle>
+            <circle class="raised-hand-progress-value" cx="18" cy="18" r="15" [style.stroke-dashoffset]="94.25 * (1 - raisedHandProgress)"></circle>
+          </svg>
+          <span>Maintenez</span>
         </div>
         <div class="camera-gesture-hint" *ngIf="cameraActive && (archivePanelOpen ? archiveSwipeEntries.length > 0 : recommendationPanelOpen && recommendedArchiveItems.length > 0)" aria-live="polite">
           {{ gestureFeedback || (gestureHandDetected ? archivePanelOpen ? 'Hand detected — swipe right to try the next archive item.' : 'Hand detected — swipe right to preview the next recommendation.' : 'Show your wrist in the camera, then swipe right.') }}
