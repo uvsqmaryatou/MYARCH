@@ -1332,7 +1332,7 @@ export class TryOnComponent implements OnInit, AfterViewInit, OnDestroy {
       return;
     }
 
-    const informationPositionCommand = command.match(/^(?:(?:move|put|place|position|display|show|set)\s+)?(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)\s+(?:to|on|at|toward|towards)\s+(?:the\s+)?(left|right|top|bottom)$/);
+    const informationPositionCommand = command.match(/^(?:(?:move|put|place|position|display|show|set|open)\s+)?(?:the\s+)?(?:information(?:\s+panel)?|info|details|sidebar|side panel)\s+(?:to|on|at|in|toward|towards)\s+(?:the\s+)?(left|right|top|bottom)$/);
     const informationPosition = informationPositionCommand
       ? this.informationPositionFor(informationPositionCommand[1])
       : null;
